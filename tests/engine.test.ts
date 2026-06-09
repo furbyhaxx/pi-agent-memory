@@ -138,5 +138,11 @@ engine.noteDreamOutcome({
   transcriptPreviews: [],
 });
 assert.equal(engine.renderCommandReport("memory:dream").includes("last dream source: deterministic"), true);
+engine.clearRuntimeState();
+assert.equal(engine.getRuntimeState(), undefined);
+assert.deepEqual(engine.getRecallIndexEntries(), []);
+assert.deepEqual(engine.getRecallEntries(), []);
+assert.equal(engine.getRecallDebug(), undefined);
+assert.equal(engine.renderStatusReport(), "pi-agent-memory status: no runtime state recorded yet.");
 
 console.log("engine tests passed");

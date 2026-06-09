@@ -29,6 +29,7 @@ export function shouldRunDream(args: {
 export interface DreamPlan {
   creates: Array<{ fileName: string; title: string; description: string; body: string; metadata: Record<string, string> }>;
   archives: string[];
+  malformedCreateCount?: number;
 }
 
 export interface DreamPlannerResult {
@@ -214,7 +215,10 @@ async function applyDreamPlan(args: {
     });
   }
 
-  let createFailures = 0;
+  let createFailures = args.plan.malformedCreateCount ?? 0;
+  if (createFailures > 0) {
+    firstResult(resultByStore)?.warnings.push(`malformed create entries ignored: ${createFailures}`);
+  }
   for (const create of args.plan.creates) {
     if (!isSafeMemoryFileName(create.fileName)) {
       firstResult(resultByStore)?.warnings.push(`${create.fileName}: invalid create target`);
@@ -329,14 +333,21 @@ function parseDreamPlan(raw: string): DreamPlan {
   if (!Array.isArray(parsed.creates) && !Array.isArray(parsed.archives)) {
     throw new Error("dream planner did not return creates or archives arrays");
   }
-  const creates = Array.isArray(parsed.creates) ? parsed.creates.map(normalizeCreate).filter((value): value is DreamPlan["creates"][number] => Boolean(value)) : [];
+  const rawCreates = Array.isArray(parsed.creates) ? parsed.creates : [];
+  const creates: DreamPlan["creates"] = [];
+  let malformedCreateCount = 0;
+  for (const rawCreate of rawCreates) {
+    const create = normalizeCreate(rawCreate);
+    if (create) creates.push(create);
+    else malformedCreateCount++;
+  }
   const archives = Array.isArray(parsed.archives) ? parsed.archives.filter((value): value is string => typeof value === "string") : [];
-  return { creates: creates.slice(0, 20), archives: archives.slice(0, 50) };
+  return { creates: creates.slice(0, 20), archives: archives.slice(0, 50), malformedCreateCount };
 }
 
 function normalizeCreate(value: unknown): DreamPlan["creates"][number] | null {
   if (!isRecord(value)) return null;
-  const fileName = stringValue(value.fileName);
+  const fileName = stringValue(value.fileName).trim();
   const body = stringValue(value.body).trim();
   const title = stringValue(value.title).trim() || fileName.replace(/\.md$/, "");
   if (!fileName || !body || !title) return null;

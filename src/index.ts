@@ -110,6 +110,8 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
   });
 
   pi.on("session_start", async (_event, ctx) => {
+    currentRuntime = undefined;
+    engine.clearRuntimeState();
     try {
       const agentDir = getAgentDir();
       const cwd = normalizeCwd(ctx.cwd);
@@ -165,6 +167,8 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
         if (ctx.hasUI) ctx.ui.setStatus("pi-agent-memory", `dream completed: ${result.source}`);
       }
     } catch (error) {
+      currentRuntime = undefined;
+      engine.clearRuntimeState();
       reportHookError(ctx, "session_start", error);
     }
   });

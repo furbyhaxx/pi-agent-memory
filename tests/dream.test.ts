@@ -155,6 +155,32 @@ assert.equal(unsafePlanDream.source, "llm");
 assert.equal(await backend.readText(join(unsafePlanStore, "old.md")) !== null, true);
 assert.equal(unsafePlanDream.warnings.some((warning) => warning.includes("invalid create target")), true);
 
+const mixedMalformedPlanStore = join(root, "mixed-malformed-plan", "personal");
+const mixedMalformedPlanStores: ResolvedStorePaths = {
+  personalShared: mixedMalformedPlanStore,
+  personalLocal: join(root, "mixed-malformed-plan", "local"),
+  sharedPortable: false,
+};
+await backend.writeText(join(mixedMalformedPlanStore, "old.md"), `---\nname: old\ndescription: Old memory\nmetadata: {}\n---\nOld body.\n`);
+const mixedMalformedPlanDream = await runDreamMaintenance({
+  backend,
+  stores: mixedMalformedPlanStores,
+  hostId: "host-a",
+  now: () => Date.parse("2026-06-09T13:35:00.000Z"),
+  dreamPlanner: async () => JSON.stringify({
+    creates: [
+      { fileName: "new.md", title: "New memory", description: "New memory", body: "New body.", metadata: { scope: "personal" } },
+      { fileName: "missing-body.md", title: "Missing body", description: "Missing body", metadata: { scope: "personal" } },
+    ],
+    archives: ["old.md"],
+  }),
+});
+assert.equal(mixedMalformedPlanDream.source, "llm");
+assert.equal((await backend.readText(join(mixedMalformedPlanStore, "new.md")))?.includes("New body."), true);
+assert.equal(await backend.readText(join(mixedMalformedPlanStore, "old.md")) !== null, true);
+assert.equal(mixedMalformedPlanDream.warnings.some((warning) => warning.includes("malformed create entries")), true);
+assert.equal(mixedMalformedPlanDream.warnings.some((warning) => warning.includes("planned archives skipped")), true);
+
 const failedPlanStore = join(root, "failed-plan", "personal");
 const failedPlanStores: ResolvedStorePaths = {
   personalShared: failedPlanStore,

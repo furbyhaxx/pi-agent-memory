@@ -49,6 +49,13 @@ export class MemoryEngine {
     this.runtimeState = state;
   }
 
+  clearRuntimeState(): void {
+    this.lastRecallDebug = undefined;
+    this.runtimeState = undefined;
+    this.recallIndexEntries = [];
+    this.recallEntries = [];
+  }
+
   updateRecallIndexEntries(entries: RecallIndexEntry[], counts: Partial<Record<MemoryStoreKey, number>>, warnings: string[] = []): void {
     this.recallIndexEntries = [...entries];
     if (this.runtimeState) {
