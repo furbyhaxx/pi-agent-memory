@@ -33,7 +33,7 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test:unit": "tsx tests/package.test.ts && tsx tests/config.test.ts && tsx tests/model-router.test.ts && tsx tests/identity.test.ts && tsx tests/stores.test.ts && tsx tests/memory-files.test.ts && tsx tests/backend.test.ts && tsx tests/recall.test.ts && tsx tests/persistence.test.ts",
+    "test:unit": "tsx tests/package.test.ts && tsx tests/config.test.ts && tsx tests/model-router.test.ts && tsx tests/identity.test.ts && tsx tests/stores.test.ts && tsx tests/memory-files.test.ts && tsx tests/backend.test.ts && tsx tests/recall.test.ts && tsx tests/persistence.test.ts && tsx tests/maintenance.test.ts && tsx tests/dream.test.ts",
     "test": "npm run typecheck && npm run test:unit",
     "build": "npm run typecheck"
   },
