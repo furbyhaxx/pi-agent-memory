@@ -9,6 +9,7 @@ export type MemoryActionName =
 export interface MemoryRecallConfig {
   maxCandidates: number;
   maxInjected: number;
+  maxReminderChars: number;
 }
 
 export interface MemoryDreamConfig {

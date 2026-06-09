@@ -3,7 +3,9 @@ import {
   parseMemoryFile,
   renderMemoryFile,
   parseMemoryIndex,
+  parseMemoryIndexWithWarnings,
   renderMemoryIndex,
+  isSafeMemoryFileName,
 } from "../src/memory-files.ts";
 
 const sample = `---
@@ -35,5 +37,27 @@ assert.deepEqual(index, [
   },
 ]);
 assert.equal(renderMemoryIndex(index), `- [Short commits](prefer-short-commit-messages.md) — keep messages concise\n`);
+
+const tolerantIndex = parseMemoryIndexWithWarnings([
+  `- [Good](good-memory.md) — safe hook`,
+  `not a valid index line`,
+  `- [Traversal](../evil.md) — path traversal`,
+  `- [Backslash](..\\evil.md) — windows traversal`,
+  `- [Absolute](/tmp/evil.md) — absolute path`,
+].join("\n"));
+assert.deepEqual(tolerantIndex.entries, [
+  {
+    title: "Good",
+    fileName: "good-memory.md",
+    hook: "safe hook",
+  },
+]);
+assert.equal(tolerantIndex.warnings.length, 4);
+assert.equal(parseMemoryIndex(`not valid\n- [Good](good-memory.md) — safe hook\n`).length, 1);
+assert.equal(isSafeMemoryFileName("good-memory.md"), true);
+assert.equal(isSafeMemoryFileName("../evil.md"), false);
+assert.equal(isSafeMemoryFileName("..\\evil.md"), false);
+assert.equal(isSafeMemoryFileName("/tmp/evil.md"), false);
+assert.equal(isSafeMemoryFileName("MEMORY.md"), false);
 
 console.log("memory-file tests passed");

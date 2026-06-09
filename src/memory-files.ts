@@ -1,3 +1,4 @@
+import { posix, win32 } from "node:path";
 import matter from "gray-matter";
 
 export interface MemoryRecord {
@@ -11,6 +12,17 @@ export interface MemoryIndexEntry {
   title: string;
   fileName: string;
   hook: string;
+}
+
+export interface MemoryIndexWarning {
+  lineNumber: number;
+  line: string;
+  reason: string;
+}
+
+export interface ParsedMemoryIndex {
+  entries: MemoryIndexEntry[];
+  warnings: MemoryIndexWarning[];
 }
 
 export function parseMemoryFile(contents: string): MemoryRecord {
@@ -35,21 +47,49 @@ export function renderMemoryFile(record: MemoryRecord): string {
 }
 
 export function parseMemoryIndex(contents: string): MemoryIndexEntry[] {
-  return contents
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line) => {
-      const match = line.match(/^- \[(.+?)\]\((.+?)\) — (.+)$/);
-      if (!match) {
-        throw new Error(`Invalid MEMORY.md line: ${line}`);
-      }
-      return {
-        title: match[1],
-        fileName: match[2],
-        hook: match[3],
-      };
+  return parseMemoryIndexWithWarnings(contents).entries;
+}
+
+export function parseMemoryIndexWithWarnings(contents: string): ParsedMemoryIndex {
+  const entries: MemoryIndexEntry[] = [];
+  const warnings: MemoryIndexWarning[] = [];
+  contents.split(/\r?\n/).forEach((rawLine, index) => {
+    const line = rawLine.trim();
+    if (!line) return;
+    const lineNumber = index + 1;
+    const match = line.match(/^- \[(.+?)\]\((.+?)\) — (.+)$/);
+    if (!match) {
+      warnings.push({ lineNumber, line, reason: "Invalid MEMORY.md line format" });
+      return;
+    }
+
+    const fileName = match[2];
+    if (!isSafeMemoryFileName(fileName)) {
+      warnings.push({ lineNumber, line, reason: `Invalid memory file link target: ${fileName}` });
+      return;
+    }
+
+    entries.push({
+      title: match[1],
+      fileName,
+      hook: match[3],
     });
+  });
+  return { entries, warnings };
+}
+
+export function isSafeMemoryFileName(fileName: string): boolean {
+  return (
+    fileName.length > 0 &&
+    fileName === fileName.trim() &&
+    fileName !== "." &&
+    fileName !== ".." &&
+    fileName !== "MEMORY.md" &&
+    fileName.endsWith(".md") &&
+    !fileName.includes("\0") &&
+    posix.basename(fileName) === fileName &&
+    win32.basename(fileName) === fileName
+  );
 }
 
 export function renderMemoryIndex(entries: MemoryIndexEntry[]): string {

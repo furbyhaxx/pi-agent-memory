@@ -1,4 +1,4 @@
-import type { RecallDebugSnapshot, RecallEntry } from "./recall.ts";
+import type { RecallDebugSnapshot, RecallEntry, RecallIndexEntry } from "./recall.ts";
 import type { MemoryDreamConfig, MemoryModelChains, MemoryRecallConfig } from "./types.ts";
 
 export type MemoryStoreKey = "personalShared" | "personalLocal" | "projectShared" | "projectLocal";
@@ -13,6 +13,7 @@ export interface MemoryRuntimeState {
   configSources: string[];
   activeStorePaths: Partial<Record<MemoryStoreKey, string>>;
   loadedRecallEntryCounts: Partial<Record<MemoryStoreKey, number>>;
+  recallWarnings: string[];
   recall: MemoryRecallConfig;
   dream: MemoryDreamConfig;
   modelChains: MemoryModelChains;
@@ -22,6 +23,7 @@ export interface MemoryRuntimeState {
 export class MemoryEngine {
   private lastRecallDebug: RecallDebugSnapshot | undefined;
   private runtimeState: MemoryRuntimeState | undefined;
+  private recallIndexEntries: RecallIndexEntry[] = [];
   private recallEntries: RecallEntry[] = [];
   private readonly now: () => number;
 
@@ -33,14 +35,29 @@ export class MemoryEngine {
     this.runtimeState = state;
   }
 
-  updateLoadedRecallEntries(entries: RecallEntry[], counts: Partial<Record<MemoryStoreKey, number>>): void {
-    this.recallEntries = [...entries];
+  updateRecallIndexEntries(entries: RecallIndexEntry[], counts: Partial<Record<MemoryStoreKey, number>>, warnings: string[] = []): void {
+    this.recallIndexEntries = [...entries];
     if (this.runtimeState) {
+      this.runtimeState = {
+        ...this.runtimeState,
+        loadedRecallEntryCounts: { ...counts },
+        recallWarnings: [...warnings],
+      };
+    }
+  }
+
+  updateLoadedRecallEntries(entries: RecallEntry[], counts?: Partial<Record<MemoryStoreKey, number>>): void {
+    this.recallEntries = [...entries];
+    if (this.runtimeState && counts) {
       this.runtimeState = {
         ...this.runtimeState,
         loadedRecallEntryCounts: { ...counts },
       };
     }
+  }
+
+  getRecallIndexEntries(): RecallIndexEntry[] {
+    return [...this.recallIndexEntries];
   }
 
   getRecallEntries(): RecallEntry[] {
@@ -99,6 +116,7 @@ export class MemoryEngine {
       `- projectMemory: ${this.runtimeState.projectTrusted ? "enabled" : "disabled (project trust not granted by pi-agent-memory)"}`,
       `- sharedPortable: ${this.runtimeState.sharedPortable}`,
       `- loadedRecallEntries: ${sumCounts(this.runtimeState.loadedRecallEntryCounts)}`,
+      `- recallWarnings: ${this.runtimeState.recallWarnings.length}`,
       "- activeStores:",
       ...formatStoreLines(this.runtimeState),
       `- lastDreamAt: ${this.runtimeState.lastDreamAt ?? "(never)"}`,
@@ -112,6 +130,7 @@ export class MemoryEngine {
       JSON.stringify(
         {
           runtime: this.runtimeState ?? null,
+          recallIndexEntriesLoaded: this.recallIndexEntries.length,
           recallEntriesLoaded: this.recallEntries.length,
           recallDebugAvailable: Boolean(this.lastRecallDebug),
         },
@@ -130,6 +149,8 @@ export class MemoryEngine {
       `- selected: ${this.lastRecallDebug.selected.join(", ") || "(none)"}`,
       "- reminder:",
       this.lastRecallDebug.reminder || "(empty)",
+      "- runtimeWarnings:",
+      ...(this.runtimeState?.recallWarnings.length ? this.runtimeState.recallWarnings.map((warning) => `  - ${warning}`) : ["  - (none)"]),
     ].join("\n");
   }
 
@@ -159,6 +180,8 @@ export class MemoryEngine {
       `- sources: ${this.runtimeState.configSources.join(", ") || "(defaults only)"}`,
       `- recall.maxCandidates: ${this.runtimeState.recall.maxCandidates}`,
       `- recall.maxInjected: ${this.runtimeState.recall.maxInjected}`,
+      `- recall.maxReminderChars: ${this.runtimeState.recall.maxReminderChars}`,
+      `- recallWarnings: ${this.runtimeState.recallWarnings.length}`,
       `- dream.minHoursBetweenRuns: ${this.runtimeState.dream.minHoursBetweenRuns}`,
       `- dream.minMutations: ${this.runtimeState.dream.minMutations}`,
       `- dream.minSessions: ${this.runtimeState.dream.minSessions}`,

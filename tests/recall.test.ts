@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {
   buildRecallReminder,
   scoreRecallCandidate,
+  selectRecallCandidates,
 } from "../src/recall.ts";
 
 const entries = [
@@ -30,6 +31,7 @@ const reminder = await buildRecallReminder({
   entries,
   maxCandidates: 2,
   maxInjected: 2,
+  maxReminderChars: 6000,
   selectionRunner: undefined,
   synthesisRunner: undefined,
 });
@@ -39,5 +41,25 @@ assert.equal(reminder.selected[0].fileName, "prefer-short-commit-messages.md");
 assert.equal(reminder.reminder.includes("Shared memory"), true);
 assert.equal(reminder.reminder.includes("Host-local memory"), false);
 assert.equal(reminder.debug.shortlist.length >= 1, true);
+
+const cappedReminder = await buildRecallReminder({
+  userPrompt: "write a short commit message for this change",
+  entries,
+  maxCandidates: 2,
+  maxInjected: 2,
+  maxReminderChars: 30,
+});
+assert.equal(cappedReminder.reminder.length <= 30, true);
+assert.equal(cappedReminder.debug.reminder, cappedReminder.reminder);
+
+const indexSelection = await selectRecallCandidates({
+  userPrompt: "localhost API",
+  entries: entries.map(({ description, body, ...entry }) => entry),
+  maxCandidates: 2,
+  maxInjected: 1,
+});
+assert.equal(indexSelection.selected.length, 1);
+assert.equal(indexSelection.selected[0].fileName, "local-api-port.md");
+assert.equal(indexSelection.shortlist.some((entry) => entry.fileName === "prefer-short-commit-messages.md"), false);
 
 console.log("recall tests passed");

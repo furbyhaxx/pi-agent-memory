@@ -10,6 +10,7 @@ export const DEFAULT_MEMORY_CONFIG: PiAgentMemoryConfig = {
     recall: {
       maxCandidates: 8,
       maxInjected: 5,
+      maxReminderChars: 6000,
     },
     dream: {
       minHoursBetweenRuns: 24,
@@ -59,6 +60,7 @@ function sanitizeConfig(value: any): PiAgentMemoryConfig {
       recall: {
         maxCandidates: positiveInt(value?.memory?.recall?.maxCandidates, 8),
         maxInjected: positiveInt(value?.memory?.recall?.maxInjected, 5),
+        maxReminderChars: positiveInt(value?.memory?.recall?.maxReminderChars, 6000),
       },
       dream: {
         minHoursBetweenRuns: positiveInt(value?.memory?.dream?.minHoursBetweenRuns, 24),

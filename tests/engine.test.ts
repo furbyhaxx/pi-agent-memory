@@ -42,9 +42,11 @@ engine.noteRuntimeState({
     projectShared: 2,
     projectLocal: 0,
   },
+  recallWarnings: ["personalShared/MEMORY.md:2: Invalid MEMORY.md line format: bad"],
   recall: {
     maxCandidates: 8,
     maxInjected: 5,
+    maxReminderChars: 6000,
   },
   dream: {
     minHoursBetweenRuns: 24,
@@ -87,6 +89,8 @@ assert.equal(engine.renderRecallDebugReport().includes("prefer-short-commit-mess
 assert.equal(engine.renderProjectIdReport().includes("github.com/furbyhaxx/pi-agent-memory"), true);
 assert.equal(engine.renderModelsReport().includes("recallSelection: anthropic/claude-sonnet-4"), true);
 assert.equal(engine.renderConfigReport().includes("recall.maxCandidates: 8"), true);
+assert.equal(engine.renderConfigReport().includes("recall.maxReminderChars: 6000"), true);
+assert.equal(engine.renderRecallDebugReport().includes("runtimeWarnings"), true);
 assert.equal(engine.shouldUseProjectMemory({ trustedProject: false, projectId: "pi-agent-memory-main" }), false);
 assert.equal(engine.shouldUseProjectMemory({ trustedProject: true, projectId: "pi-agent-memory-main" }), true);
 

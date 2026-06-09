@@ -10,6 +10,7 @@ import {
 assert.deepEqual(DEFAULT_MEMORY_CONFIG.memory.sharedRoot, undefined);
 assert.equal(DEFAULT_MEMORY_CONFIG.memory.recall.maxCandidates, 8);
 assert.equal(DEFAULT_MEMORY_CONFIG.memory.recall.maxInjected, 5);
+assert.equal(DEFAULT_MEMORY_CONFIG.memory.recall.maxReminderChars, 6000);
 assert.deepEqual(DEFAULT_MEMORY_CONFIG.memory.modelChains.recallSelection, []);
 
 const root = mkdtempSync(join(tmpdir(), "pi-agent-memory-config-"));
@@ -26,6 +27,7 @@ writeFileSync(
         shared_root: "/srv/pi-memory",
         recall: {
           max_candidates: 6,
+          max_reminder_chars: 2000,
         },
         model_chains: {
           recall_selection: ["google/gemini-2.5-flash"],
@@ -45,6 +47,7 @@ writeFileSync(
       memory: {
         recall: {
           maxInjected: 3,
+          maxReminderChars: 40,
         },
         dream: {
           minSessions: 2,
@@ -60,6 +63,7 @@ const loaded = loadMemoryConfig(cwd, agentDir);
 assert.equal(loaded.config.memory.sharedRoot, "/srv/pi-memory");
 assert.equal(loaded.config.memory.recall.maxCandidates, 6);
 assert.equal(loaded.config.memory.recall.maxInjected, 3);
+assert.equal(loaded.config.memory.recall.maxReminderChars, 40);
 assert.equal(loaded.config.memory.dream.minSessions, 2);
 assert.deepEqual(loaded.config.memory.modelChains.recallSelection, ["google/gemini-2.5-flash"]);
 assert.deepEqual(loaded.config.memory.modelChains.dream, ["anthropic/claude-sonnet-4.5:high"]);
@@ -72,6 +76,7 @@ const untrusted = loadMemoryConfig(cwd, agentDir, { projectTrusted: false });
 assert.equal(untrusted.config.memory.sharedRoot, "/srv/pi-memory");
 assert.equal(untrusted.config.memory.recall.maxCandidates, 6);
 assert.equal(untrusted.config.memory.recall.maxInjected, 5);
+assert.equal(untrusted.config.memory.recall.maxReminderChars, 2000);
 assert.equal(untrusted.config.memory.dream.minSessions, 3);
 assert.deepEqual(untrusted.sources, [join(agentDir, "pi-agent-memory.json")]);
 
