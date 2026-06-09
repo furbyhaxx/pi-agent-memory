@@ -15,12 +15,12 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/furbyhaxx/pi-agent-memory.git"
+    "url": "git+https://github.com/furbyhax/pi-agent-memory.git"
   },
   "bugs": {
-    "url": "https://github.com/furbyhaxx/pi-agent-memory/issues"
+    "url": "https://github.com/furbyhax/pi-agent-memory/issues"
   },
-  "homepage": "https://github.com/furbyhaxx/pi-agent-memory#readme",
+  "homepage": "https://github.com/furbyhax/pi-agent-memory#readme",
   "publishConfig": {
     "access": "public"
   },
