@@ -130,6 +130,7 @@ const modelDream = await runDreamMaintenance({
 assert.equal(modelDream.source, "llm");
 assert.equal(modelDream.usedModelRef, "test/model");
 assert.equal(prompts[0].includes("Store summaries"), true);
+assert.equal(prompts[0].includes("Old body."), true);
 assert.equal(await backend.readText(join(modelStore, "old.md")), null);
 assert.equal((await backend.readText(join(modelStore, "new.md")))?.includes("New body."), true);
 assert.equal((await backend.readText(join(modelStore, "MEMORY.md")))?.includes("new.md"), true);
@@ -180,6 +181,29 @@ assert.equal((await backend.readText(join(mixedMalformedPlanStore, "new.md")))?.
 assert.equal(await backend.readText(join(mixedMalformedPlanStore, "old.md")) !== null, true);
 assert.equal(mixedMalformedPlanDream.warnings.some((warning) => warning.includes("malformed create entries")), true);
 assert.equal(mixedMalformedPlanDream.warnings.some((warning) => warning.includes("planned archives skipped")), true);
+
+const verifiedArchiveStore = join(root, "verified-archive", "personal");
+const verifiedArchiveStores: ResolvedStorePaths = {
+  personalShared: verifiedArchiveStore,
+  personalLocal: join(root, "verified-archive", "local"),
+  sharedPortable: false,
+};
+await backend.writeText(join(verifiedArchiveStore, "keep.md"), `---\nname: keep\ndescription: Keep memory\nmetadata: {}\n---\nStill valid body.\n`);
+const stalenessPrompts: string[] = [];
+const verifiedArchiveDream = await runDreamMaintenance({
+  backend,
+  stores: verifiedArchiveStores,
+  hostId: "host-a",
+  now: () => Date.parse("2026-06-09T13:40:00.000Z"),
+  dreamPlanner: async () => JSON.stringify({ creates: [{ fileName: "replacement.md", title: "Replacement", description: "Replacement", body: "Replacement body.", metadata: { scope: "personal" } }], archives: ["keep.md"] }),
+  stalenessVerifier: async (prompt) => {
+    stalenessPrompts.push(prompt);
+    return JSON.stringify({ archive: false, reason: "still useful" });
+  },
+});
+assert.equal(stalenessPrompts[0].includes("Still valid body."), true);
+assert.equal(await backend.readText(join(verifiedArchiveStore, "keep.md")) !== null, true);
+assert.equal(verifiedArchiveDream.warnings.some((warning) => warning.includes("planned archive rejected by stalenessVerification")), true);
 
 const failedPlanStore = join(root, "failed-plan", "personal");
 const failedPlanStores: ResolvedStorePaths = {

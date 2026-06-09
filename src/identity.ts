@@ -20,6 +20,10 @@ export function resolveProjectFingerprint(args: { normalizedRemote?: string | nu
   return `cwd:${resolve(args.cwd)}`;
 }
 
+export function resolveConfiguredProjectId(configuredProjectId: string): string {
+  return slugify(configuredProjectId, "project");
+}
+
 export function resolveStableProjectId(args: {
   registryPath: string;
   fingerprint: string;

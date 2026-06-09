@@ -7,6 +7,7 @@ export const DEFAULT_MEMORY_CONFIG: PiAgentMemoryConfig = {
   memory: {
     sharedRoot: undefined,
     hostId: undefined,
+    projectId: undefined,
     recall: {
       maxCandidates: 8,
       maxInjected: 5,
@@ -63,8 +64,9 @@ function readConfigFile(path: string): { value: unknown; warnings: string[] } {
 function sanitizeConfig(value: any): PiAgentMemoryConfig {
   return {
     memory: {
-      sharedRoot: typeof value?.memory?.sharedRoot === "string" ? value.memory.sharedRoot : undefined,
-      hostId: typeof value?.memory?.hostId === "string" ? value.memory.hostId : undefined,
+      sharedRoot: nonEmptyString(value?.memory?.sharedRoot),
+      hostId: nonEmptyString(value?.memory?.hostId),
+      projectId: nonEmptyString(value?.memory?.projectId),
       recall: {
         maxCandidates: positiveInt(value?.memory?.recall?.maxCandidates, 8),
         maxInjected: positiveInt(value?.memory?.recall?.maxInjected, 5),
@@ -124,6 +126,10 @@ function stringList(value: unknown): string[] {
 
 function positiveInt(value: unknown, fallback: number): number {
   return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : fallback;
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

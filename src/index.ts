@@ -6,13 +6,13 @@ import { basename, join, resolve as resolvePath } from "node:path";
 import { createFsMemoryBackend, type MemoryBackend } from "./backend.ts";
 import { loadMemoryConfig } from "./config.ts";
 import { registerMemoryCommands } from "./commands.ts";
-import { runDreamMaintenance, runDreamPlanningWithModelRouter, shouldRunDream, type DreamMaintenanceResult } from "./dream.ts";
+import { runDreamMaintenance, runDreamPlanningWithModelRouter, runStalenessVerificationWithModelRouter, shouldRunDream, type DreamMaintenanceResult } from "./dream.ts";
 import { MemoryEngine, type MemoryStoreKey } from "./engine.ts";
-import { normalizeGitRemote, resolveHostId, resolveProjectFingerprint, resolveStableProjectId } from "./identity.ts";
+import { normalizeGitRemote, resolveConfiguredProjectId, resolveHostId, resolveProjectFingerprint, resolveStableProjectId } from "./identity.ts";
 import { isSafeMemoryFileName, parseMemoryFile, parseMemoryIndexWithWarnings } from "./memory-files.ts";
 import { pruneActiveStores, reindexActiveStores, renderPruneReport, renderReindexReport } from "./maintenance.ts";
-import { exchangeTextFromMessages, persistExchangeMemories, runSaveExtractionWithModelRouter } from "./persistence.ts";
-import { buildRecallDebugSnapshot, enforceMaxReminderChars, renderRecallReminder, runRecallSelectionWithModelRouter, runRecallSynthesisWithModelRouter, selectRecallCandidates, type RecallEntry, type RecallIndexEntry } from "./recall.ts";
+import { exchangeTextFromMessages, persistExchangeMemories, runMergeDecisionWithModelRouter, runSaveExtractionWithModelRouter } from "./persistence.ts";
+import { buildRecallDebugSnapshot, enforceMaxReminderChars, recallMemoryKey, renderRecallReminder, runRecallSelectionWithModelRouter, runRecallSynthesisWithModelRouter, selectRecallCandidates, type RecallEntry, type RecallIndexEntry } from "./recall.ts";
 import { listActiveStores, resolveStorePaths, type ResolvedStorePaths } from "./stores.ts";
 import { renderMemorySearchReport, searchMemoryStores } from "./search.ts";
 import { incrementStoreSessionCount, readStoreMetadata, type StoreMetadata } from "./store-metadata.ts";
@@ -73,6 +73,7 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
         hostId: currentRuntime.hostId,
         projectId: currentRuntime.projectId,
         now: () => engine.getNow(),
+        stalenessVerifier: buildStalenessVerifier({ currentRuntime, engine, ctx }),
       });
       currentRuntime = await refreshRecallRuntime({ currentRuntime, backend, engine });
       return renderPruneReport(result);
@@ -120,11 +121,13 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
       const hostId = resolveHostId({ configuredHostId: configResult.config.memory.hostId, hostname: hostname() });
       const normalizedRemote = resolveGitOrigin(cwd);
       const projectFingerprint = resolveProjectFingerprint({ normalizedRemote, cwd });
-      const projectId = resolveStableProjectId({
-        registryPath: join(agentDir, "pi-agent-memory", "registry", "projects.json"),
-        fingerprint: projectFingerprint,
-        suggestedId: suggestProjectId(projectFingerprint, cwd),
-      });
+      const projectId = configResult.config.memory.projectId
+        ? resolveConfiguredProjectId(configResult.config.memory.projectId)
+        : resolveStableProjectId({
+          registryPath: join(agentDir, "pi-agent-memory", "registry", "projects.json"),
+          fingerprint: projectFingerprint,
+          suggestedId: suggestProjectId(projectFingerprint, cwd),
+        });
       const stores = resolveStorePaths({
         agentDir,
         sharedRoot: configResult.config.memory.sharedRoot,
@@ -151,7 +154,7 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
         configWarnings: configResult.warnings,
         activeStorePaths: toActiveStorePaths(stores),
         indexedRecallEntryCounts: loadedIndex.counts,
-        recallWarnings: loadedIndex.warnings,
+        recallWarnings,
         recall: configResult.config.memory.recall,
         dream: configResult.config.memory.dream,
         modelChains: configResult.config.memory.modelChains,
@@ -196,6 +199,7 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
     try {
       if (!currentRuntime) return undefined;
       const saveExtractionChain = currentRuntime.config.memory.modelChains.saveExtraction;
+      const mergeDecisionChain = currentRuntime.config.memory.modelChains.mergeDecision;
       const sessionModelRef = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
       const llmExtractor = canRouteModelAction(saveExtractionChain, sessionModelRef, ctx.modelRegistry)
         ? async () => runSaveExtractionWithModelRouter({
@@ -215,9 +219,27 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
         archiveStamp: archiveStampFromTime(engine.getNow()),
         messages: event.messages,
         llmExtractor,
+        mergeDecisionRunner: canRouteModelAction(mergeDecisionChain, sessionModelRef, ctx.modelRegistry)
+          ? (prompt) => runMergeDecisionWithModelRouter({
+            prompt,
+            configuredChain: mergeDecisionChain,
+            sessionModelRef,
+            modelRegistry: ctx.modelRegistry!,
+            signal: ctx.signal,
+            now: () => engine.getNow(),
+          })
+          : undefined,
       });
       engine.notePersistenceOutcome(outcome);
       noteModelUsageFromOutcome(engine, "saveExtraction", saveExtractionChain, outcome);
+      if ((outcome.mergeDecisionCount ?? 0) > 0 || outcome.mergeDecisionUsedModelRef) {
+        noteModelUsageFromOutcome(engine, "mergeDecision", mergeDecisionChain, {
+          source: outcome.mergeDecisionUsedModelRef ? "llm" : "deterministic-fallback",
+          usedModelRef: outcome.mergeDecisionUsedModelRef,
+          usedSessionFallback: outcome.mergeDecisionUsedSessionFallback,
+          warnings: outcome.warnings.filter((warning) => warning.includes("mergeDecision")),
+        });
+      }
       currentRuntime = await refreshRecallRuntime({ currentRuntime, backend, engine });
       const metadata = await readActiveStoreMetadata({ backend, stores: currentRuntime.stores });
       if (isDreamDue({ metadata: metadata.metadata, config: currentRuntime.config, nowMs: engine.getNow() })) {
@@ -305,18 +327,22 @@ async function incrementActiveStoreSessionCounts(args: {
   const metadata: StoreMetadata[] = [];
   const warnings: string[] = [];
   for (const store of listActiveStores(args.stores)) {
-    const result = await incrementStoreSessionCount({
-      backend: args.backend,
-      storeDir: store.path,
-      context: {
-        storeKey: store.key,
-        hostId: args.hostId,
-        projectId: args.projectId,
-        sharedPortable: args.stores.sharedPortable,
-      },
-    });
-    metadata.push(result.metadata);
-    warnings.push(...result.warnings.map((warning) => `${store.key}/${warning}`));
+    try {
+      const result = await incrementStoreSessionCount({
+        backend: args.backend,
+        storeDir: store.path,
+        context: {
+          storeKey: store.key,
+          hostId: args.hostId,
+          projectId: args.projectId,
+          sharedPortable: args.stores.sharedPortable,
+        },
+      });
+      metadata.push(result.metadata);
+      warnings.push(...result.warnings.map((warning) => `${store.key}/${warning}`));
+    } catch (error) {
+      warnings.push(`${store.key}/failed to update session metadata: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
   return { metadata, warnings };
 }
@@ -372,7 +398,7 @@ export async function prepareRecallRuntimeInjection(args: {
   modelRegistry?: ExtensionContext["modelRegistry"];
   signal?: AbortSignal;
   now?: () => number;
-  recallSelectionRunner?: (candidates: LoadedRecallIndexEntry[]) => Promise<{ fileNames: string[]; usedModelRef?: string; usedSessionFallback?: boolean }>;
+  recallSelectionRunner?: (candidates: LoadedRecallIndexEntry[]) => Promise<{ fileNames?: string[]; memoryKeys?: string[]; usedModelRef?: string; usedSessionFallback?: boolean }>;
   recallSynthesisRunner?: (selected: RecallEntry[]) => Promise<{ text: string; usedModelRef?: string; usedSessionFallback?: boolean }>;
 }): Promise<{ currentRuntime: CurrentRuntime; reminder: string }> {
   const loadedIndex = await loadRecallIndexFromStores(args.currentRuntime.stores, args.backend);
@@ -405,10 +431,10 @@ export async function prepareRecallRuntimeInjection(args: {
   if (selectionRunner && selection.shortlist.length > 0) {
     try {
       const modelSelection = await selectionRunner(selection.shortlist.map((item) => item.entry));
-      const selectedNames = new Set(modelSelection.fileNames);
+      const selectedNames = new Set([...(modelSelection.memoryKeys ?? []), ...(modelSelection.fileNames ?? [])]);
       const modelSelected = selection.shortlist
         .map((item) => item.entry)
-        .filter((entry) => selectedNames.has(entry.fileName))
+        .filter((entry) => selectedNames.has(recallMemoryKey(entry)) || selectedNames.has(entry.fileName))
         .slice(0, recall.maxInjected);
       if (modelSelected.length > 0) selected = modelSelected;
       args.engine?.noteModelUsage("recallSelection", {
@@ -430,7 +456,7 @@ export async function prepareRecallRuntimeInjection(args: {
   args.engine?.updateLoadedRecallEntries(loaded.entries);
   args.engine?.updateRecallIndexEntries(loadedIndex.entries, loadedIndex.counts, warnings);
 
-  let reminder = renderRecallReminder(loaded.entries, recall.maxReminderChars).trim();
+  let reminder = renderRecallReminder(loaded.entries, recall.maxReminderChars, { hostId: currentRuntime.hostId }).trim();
   const synthesisChain = currentRuntime.config.memory.modelChains.recallSynthesis;
   const synthesisRunner = args.recallSynthesisRunner ?? (canRouteModelAction(synthesisChain, args.sessionModelRef, args.modelRegistry)
     ? (selectedEntries: RecallEntry[]) => runRecallSynthesisWithModelRouter({
@@ -441,6 +467,7 @@ export async function prepareRecallRuntimeInjection(args: {
       modelRegistry: args.modelRegistry!,
       signal: args.signal,
       now: args.now,
+      hostId: currentRuntime.hostId,
     })
     : undefined);
   if (synthesisRunner && loaded.entries.length > 0) {
@@ -476,29 +503,35 @@ export async function loadRecallIndexFromStores(stores: ResolvedStorePaths, back
   const counts: Partial<Record<MemoryStoreKey, number>> = {};
   const warnings: string[] = [];
   for (const store of listActiveStores(stores)) {
-    const indexText = await backend.readText(join(store.path, "MEMORY.md"));
-    if (indexText === null) {
-      counts[store.key] = 0;
-      continue;
-    }
+    try {
+      const indexText = await backend.readText(join(store.path, "MEMORY.md"));
+      if (indexText === null) {
+        counts[store.key] = 0;
+        continue;
+      }
 
-    const parsed = parseMemoryIndexWithWarnings(indexText);
-    warnings.push(
-      ...parsed.warnings.map(
-        (warning) => `${store.key}/MEMORY.md:${warning.lineNumber}: ${warning.reason}: ${warning.line}`,
-      ),
-    );
-    for (const indexEntry of parsed.entries) {
-      entries.push({
-        storeKind: store.kind,
-        storeKey: store.key,
-        storePath: store.path,
-        title: indexEntry.title,
-        fileName: indexEntry.fileName,
-        hook: indexEntry.hook,
-      });
+      const parsed = parseMemoryIndexWithWarnings(indexText);
+      warnings.push(
+        ...parsed.warnings.map(
+          (warning) => `${store.key}/MEMORY.md:${warning.lineNumber}: ${warning.reason}: ${warning.line}`,
+        ),
+      );
+      for (const indexEntry of parsed.entries) {
+        entries.push({
+          storeKind: store.kind,
+          storeKey: store.key,
+          source: `${store.key} (${store.path})`,
+          storePath: store.path,
+          title: indexEntry.title,
+          fileName: indexEntry.fileName,
+          hook: indexEntry.hook,
+        });
+      }
+      counts[store.key] = parsed.entries.length;
+    } catch (error) {
+      counts[store.key] = 0;
+      warnings.push(`${store.key}/MEMORY.md: failed to read index: ${error instanceof Error ? error.message : String(error)}`);
     }
-    counts[store.key] = parsed.entries.length;
   }
   return { entries, counts, warnings };
 }
@@ -515,7 +548,13 @@ export async function loadSelectedRecallEntriesFromStores(
       continue;
     }
 
-    const memoryText = await backend.readText(join(indexEntry.storePath, indexEntry.fileName));
+    let memoryText: string | null;
+    try {
+      memoryText = await backend.readText(join(indexEntry.storePath, indexEntry.fileName));
+    } catch (error) {
+      warnings.push(`${indexEntry.storeKey}/${indexEntry.fileName}: failed to read selected memory file: ${error instanceof Error ? error.message : String(error)}`);
+      continue;
+    }
     if (memoryText === null) {
       warnings.push(`${indexEntry.storeKey}/${indexEntry.fileName}: selected memory file is missing`);
       continue;
@@ -525,6 +564,8 @@ export async function loadSelectedRecallEntriesFromStores(
       const record = parseMemoryFile(memoryText);
       entries.push({
         storeKind: indexEntry.storeKind,
+        storeKey: indexEntry.storeKey,
+        source: indexEntry.source,
         title: indexEntry.title,
         fileName: indexEntry.fileName,
         hook: indexEntry.hook,
@@ -563,10 +604,37 @@ async function executeDreamPass(args: {
         now: () => args.engine.getNow(),
       })
       : undefined,
+    stalenessVerifier: buildStalenessVerifier({ currentRuntime: args.currentRuntime, engine: args.engine, ctx: args.ctx }),
   });
   args.engine.noteDreamOutcome(result);
   noteModelUsageFromOutcome(args.engine, "dream", dreamChain, result);
   return result;
+}
+
+function buildStalenessVerifier(args: {
+  currentRuntime: CurrentRuntime;
+  engine: MemoryEngine;
+  ctx: Pick<ExtensionContext, "model" | "modelRegistry" | "signal">;
+}) {
+  const chain = args.currentRuntime.config.memory.modelChains.stalenessVerification;
+  const sessionModelRef = args.ctx.model ? `${args.ctx.model.provider}/${args.ctx.model.id}` : undefined;
+  if (!canRouteModelAction(chain, sessionModelRef, args.ctx.modelRegistry)) return undefined;
+  return async (prompt: string) => {
+    const result = await runStalenessVerificationWithModelRouter({
+      prompt,
+      configuredChain: chain,
+      sessionModelRef,
+      modelRegistry: args.ctx.modelRegistry!,
+      signal: args.ctx.signal,
+      now: () => args.engine.getNow(),
+    });
+    args.engine.noteModelUsage("stalenessVerification", {
+      usedModelRef: result.usedModelRef,
+      usedSessionFallback: result.usedSessionFallback,
+      fallback: false,
+    });
+    return result;
+  };
 }
 
 function noteModelUsageFromOutcome(
@@ -598,9 +666,13 @@ async function readActiveStoreMetadata(args: {
   const metadata: StoreMetadata[] = [];
   const warnings: string[] = [];
   for (const store of listActiveStores(args.stores)) {
-    const result = await readStoreMetadata({ backend: args.backend, storeDir: store.path });
-    if (result.metadata) metadata.push(result.metadata);
-    warnings.push(...result.warnings.map((warning) => `${store.key}/${warning}`));
+    try {
+      const result = await readStoreMetadata({ backend: args.backend, storeDir: store.path });
+      if (result.metadata) metadata.push(result.metadata);
+      warnings.push(...result.warnings.map((warning) => `${store.key}/${warning}`));
+    } catch (error) {
+      warnings.push(`${store.key}/failed to read store metadata: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
   return { metadata, warnings };
 }

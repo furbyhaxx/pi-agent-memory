@@ -40,6 +40,14 @@ export interface DreamPlannerResult {
 
 export type DreamPlanner = (prompt: string) => Promise<string | DreamPlannerResult>;
 
+export interface StalenessVerificationRunnerResult {
+  text: string;
+  usedModelRef?: string;
+  usedSessionFallback?: boolean;
+}
+
+export type StalenessVerifier = (prompt: string) => Promise<string | StalenessVerificationRunnerResult>;
+
 export type DreamMaintenanceSource = "deterministic" | "llm" | "deterministic-fallback";
 
 export interface DreamMaintenanceResult {
@@ -57,6 +65,12 @@ const DREAM_SYSTEM_PROMPT = [
   "You maintain pi-agent-memory stores.",
   "Return strict JSON only: {\"creates\":[{\"fileName\":string,\"title\":string,\"description\":string,\"body\":string,\"metadata\":object}],\"archives\":[string]}",
   "Create only durable consolidated memories. Archive only exact memory file names that are obsolete after consolidation.",
+].join("\n");
+
+const STALENESS_VERIFICATION_SYSTEM_PROMPT = [
+  "Verify whether a pi-agent-memory file should be archived as stale or duplicate.",
+  "Return strict JSON only: {\"archive\":boolean,\"reason\":string}.",
+  "Use archive=false unless the provided evidence clearly shows the memory is obsolete, superseded, or a duplicate.",
 ].join("\n");
 
 export function buildDreamPrompt(args: { storeSummaries: string[]; transcriptPreviews: string[] }): string {
@@ -78,11 +92,12 @@ export async function runDreamMaintenance(args: {
   now?: () => number;
   transcriptDir?: string;
   dreamPlanner?: DreamPlanner;
+  stalenessVerifier?: StalenessVerifier;
 }): Promise<DreamMaintenanceResult> {
   const dreamAt = new Date((args.now ?? Date.now)()).toISOString();
   const archiveStamp = archiveStampFor(dreamAt);
   const warnings: string[] = [];
-  const storeSummaries = await gatherStoreSummaries({ backend: args.backend, stores: args.stores });
+  const storeSummaries = await gatherStoreSummaries({ backend: args.backend, stores: args.stores, warnings });
   const transcriptPreviews = gatherTranscriptPreviews(args.transcriptDir, warnings);
   const prompt = buildDreamPrompt({ storeSummaries, transcriptPreviews });
 
@@ -105,6 +120,7 @@ export async function runDreamMaintenance(args: {
         plan,
         archiveStamp,
         now: args.now,
+        stalenessVerifier: args.stalenessVerifier,
       });
     } catch (error) {
       source = "deterministic-fallback";
@@ -124,6 +140,7 @@ export async function runDreamMaintenance(args: {
       hostId: args.hostId,
       projectId: args.projectId,
       now: args.now,
+      stalenessVerifier: args.stalenessVerifier,
     })).results;
   }
 
@@ -169,11 +186,52 @@ export async function runDreamPlanningWithModelRouter(args: {
   });
 }
 
-async function gatherStoreSummaries(args: { backend: MemoryBackend; stores: ResolvedStorePaths }): Promise<string[]> {
+export async function runStalenessVerificationWithModelRouter(args: {
+  prompt: string;
+  configuredChain: string[];
+  sessionModelRef?: string;
+  modelRegistry: ModelRouterRegistry;
+  signal?: AbortSignal;
+  now?: () => number;
+}): Promise<StalenessVerificationRunnerResult> {
+  return completeTextWithFallback({
+    action: "stalenessVerification",
+    configuredChain: args.configuredChain,
+    sessionModelRef: args.sessionModelRef,
+    modelRegistry: args.modelRegistry,
+    systemPrompt: STALENESS_VERIFICATION_SYSTEM_PROMPT,
+    userPrompt: args.prompt,
+    signal: args.signal,
+    now: args.now,
+  });
+}
+
+async function gatherStoreSummaries(args: { backend: MemoryBackend; stores: ResolvedStorePaths; warnings: string[] }): Promise<string[]> {
   const summaries: string[] = [];
   for (const store of listActiveStores(args.stores)) {
-    const index = await args.backend.readText(join(store.path, "MEMORY.md"));
-    summaries.push([`Store ${store.key} (${store.kind})`, index?.trim() || "(empty)"].join("\n"));
+    try {
+      const index = await args.backend.readText(join(store.path, "MEMORY.md"));
+      const files = await args.backend.listMarkdownFiles(store.path);
+      const memoryBodies: string[] = [];
+      for (const file of files.filter((file) => file.endsWith(".md") && file !== "MEMORY.md" && isSafeMemoryFileName(file)).sort()) {
+        try {
+          const body = await args.backend.readText(join(store.path, file));
+          memoryBodies.push(`### ${file}\n${body?.trim() || "(empty)"}`);
+        } catch (error) {
+          args.warnings.push(`${store.key}/${file}: failed to read memory body for dream: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+      summaries.push([
+        `Store ${store.key} (${store.kind})`,
+        "Index:",
+        index?.trim() || "(empty)",
+        "Active memory bodies:",
+        memoryBodies.join("\n\n") || "(none)",
+      ].join("\n"));
+    } catch (error) {
+      args.warnings.push(`${store.key}: failed to gather store summary: ${error instanceof Error ? error.message : String(error)}`);
+      summaries.push([`Store ${store.key} (${store.kind})`, "(unavailable)"].join("\n"));
+    }
   }
   return summaries;
 }
@@ -203,6 +261,7 @@ async function applyDreamPlan(args: {
   plan: DreamPlan;
   archiveStamp: string;
   now?: () => number;
+  stalenessVerifier?: StalenessVerifier;
 }): Promise<ActiveStoreMaintenanceResult[]> {
   const resultByStore = new Map<MemoryStoreKey, ActiveStoreMaintenanceResult>();
   for (const store of listActiveStores(args.stores)) {
@@ -253,8 +312,28 @@ async function applyDreamPlan(args: {
       }
       let archived = false;
       for (const store of listActiveStores(args.stores)) {
-        if (await args.backend.readText(join(store.path, fileName)) === null) continue;
+        let memoryText: string | null;
         try {
+          memoryText = await args.backend.readText(join(store.path, fileName));
+        } catch (error) {
+          resultByStore.get(store.key)?.warnings.push(`${fileName}: failed to read planned archive target: ${error instanceof Error ? error.message : String(error)}`);
+          continue;
+        }
+        if (memoryText === null) continue;
+        try {
+          if (args.stalenessVerifier) {
+            const verification = await verifyArchiveWithFallback({
+              verifier: args.stalenessVerifier,
+              prompt: buildStalenessPrompt({ storeKey: store.key, fileName, reason: "dream plan requested archive", memoryText }),
+              warnings: resultByStore.get(store.key)?.warnings,
+              fileName,
+            });
+            if (!verification.archive) {
+              resultByStore.get(store.key)?.warnings.push(`${fileName}: planned archive rejected by stalenessVerification${verification.reason ? `: ${verification.reason}` : ""}`);
+              archived = true;
+              continue;
+            }
+          }
           await args.backend.archiveFile({ storeDir: store.path, fileName, archiveStamp: args.archiveStamp });
           resultByStore.get(store.key)?.archivedFiles.push(fileName);
           archived = true;
@@ -325,6 +404,38 @@ async function resetDreamMetadata(args: {
 
 function normalizeDreamPlannerResult(result: string | DreamPlannerResult): DreamPlannerResult {
   return typeof result === "string" ? { text: result } : result;
+}
+
+function normalizeStalenessVerificationResult(result: string | StalenessVerificationRunnerResult): StalenessVerificationRunnerResult {
+  return typeof result === "string" ? { text: result } : result;
+}
+
+async function verifyArchiveWithFallback(args: { verifier: StalenessVerifier; prompt: string; warnings?: string[]; fileName: string }): Promise<{ archive: boolean; reason?: string }> {
+  try {
+    return parseStalenessVerification(normalizeStalenessVerificationResult(await args.verifier(args.prompt)).text);
+  } catch (error) {
+    args.warnings?.push(`${args.fileName}: stalenessVerification failed; used deterministic archive fallback: ${error instanceof Error ? error.message : String(error)}`);
+    return { archive: true, reason: "verification fallback" };
+  }
+}
+
+function buildStalenessPrompt(args: { storeKey: string; fileName: string; reason: string; memoryText: string }): string {
+  return [
+    `Store: ${args.storeKey}`,
+    `File: ${args.fileName}`,
+    `Archive reason: ${args.reason}`,
+    "Memory body:",
+    args.memoryText,
+  ].join("\n");
+}
+
+function parseStalenessVerification(raw: string): { archive: boolean; reason?: string } {
+  const parsed = parseJson(raw);
+  if (!isRecord(parsed)) throw new Error("stalenessVerification did not return an object");
+  return {
+    archive: parsed.archive === true || parsed.stale === true,
+    reason: stringValue(parsed.reason).trim() || undefined,
+  };
 }
 
 function parseDreamPlan(raw: string): DreamPlan {

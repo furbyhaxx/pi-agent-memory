@@ -180,7 +180,7 @@ const modelPrepared = await prepareRecallRuntimeInjection({
   recallSynthesisRunner: async (selected) => ({ text: `MODEL SYNTHESIS: ${selected.map((entry) => entry.fileName).join(",")}`, usedModelRef: "test/synthesis", usedSessionFallback: false }),
 });
 assert.equal(modelPrepared.reminder, "MODEL SYNTHESIS: local-api-port.md");
-assert.deepEqual(modelEngine.getRecallDebug()?.selected, ["local-api-port.md"]);
+assert.deepEqual(modelEngine.getRecallDebug()?.selected, ["personalShared:local-api-port.md"]);
 assert.equal(modelEngine.getRuntimeState()?.modelUsage.recallSelection?.usedModelRef, "test/selection");
 assert.equal(modelEngine.getRuntimeState()?.modelUsage.recallSynthesis?.usedModelRef, "test/synthesis");
 
@@ -228,5 +228,46 @@ const fallbackPrepared = await prepareRecallRuntimeInjection({
 assert.equal(fallbackPrepared.reminder.includes("Keep commit messages short"), true);
 assert.equal(fallbackEngine.getRuntimeState()?.modelUsage.recallSelection?.fallback, true);
 assert.equal(fallbackEngine.getRuntimeState()?.recallWarnings.some((warning) => warning.includes("selection unavailable")), true);
+
+const degradedStores: ResolvedStorePaths = {
+  personalShared: "/tmp/pi-agent-memory-degraded/shared",
+  personalLocal: "/tmp/pi-agent-memory-degraded/local",
+  sharedPortable: true,
+};
+const degradedBackend: MemoryBackend = {
+  async readText(path) {
+    if (path.startsWith(degradedStores.personalShared)) throw new Error("shared store unavailable");
+    if (path === join(degradedStores.personalLocal, "MEMORY.md")) return "- [Local only](local-only.md) — local recall\n";
+    if (path === join(degradedStores.personalLocal, "local-only.md")) return `---\nname: local-only\ndescription: Local only\nmetadata: {}\n---\nHost-local overlay still works.`;
+    return null;
+  },
+  async writeText() {
+    throw new Error("writeText should not be called");
+  },
+  async listMarkdownFiles() {
+    throw new Error("listMarkdownFiles should not be called");
+  },
+  async archiveFile() {
+    throw new Error("archiveFile should not be called");
+  },
+};
+const degradedIndex = await loadRecallIndexFromStores(degradedStores, degradedBackend);
+assert.equal(degradedIndex.entries.length, 1);
+assert.equal(degradedIndex.entries[0].storeKey, "personalLocal");
+assert.equal(degradedIndex.warnings.some((warning) => warning.includes("personalShared/MEMORY.md: failed to read index")), true);
+const degradedPrepared = await prepareRecallRuntimeInjection({
+  currentRuntime: {
+    config: DEFAULT_MEMORY_CONFIG,
+    stores: degradedStores,
+    hostId: "host-a",
+    projectId: "project-a",
+    recallIndexEntries: [],
+    recallWarnings: [],
+  },
+  backend: degradedBackend,
+  userPrompt: "local recall",
+});
+assert.equal(degradedPrepared.reminder.includes("Host-local memory for host host-a"), true);
+assert.equal(degradedPrepared.reminder.includes("Host-local overlay still works."), true);
 
 console.log("runtime recall tests passed");

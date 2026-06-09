@@ -39,64 +39,68 @@ export async function searchMemoryStores(args: {
   const normalizedQuery = normalize(query);
 
   for (const store of listActiveStores(args.stores)) {
-    const hitByFile = new Map<string, MutableHit>();
-    const indexByFile = new Map<string, MemoryIndexEntry>();
-    const indexText = await args.backend.readText(join(store.path, "MEMORY.md"));
-    if (indexText !== null) {
-      const parsed = parseMemoryIndexWithWarnings(indexText);
-      warnings.push(
-        ...parsed.warnings.map(
-          (warning) => `${store.key}/MEMORY.md:${warning.lineNumber}: ${warning.reason}: ${warning.line}`,
-        ),
-      );
-      for (const entry of parsed.entries) {
-        indexByFile.set(entry.fileName, entry);
-        if (matchesQuery([entry.title, entry.fileName, entry.hook], normalizedQuery)) {
+    try {
+      const hitByFile = new Map<string, MutableHit>();
+      const indexByFile = new Map<string, MemoryIndexEntry>();
+      const indexText = await args.backend.readText(join(store.path, "MEMORY.md"));
+      if (indexText !== null) {
+        const parsed = parseMemoryIndexWithWarnings(indexText);
+        warnings.push(
+          ...parsed.warnings.map(
+            (warning) => `${store.key}/MEMORY.md:${warning.lineNumber}: ${warning.reason}: ${warning.line}`,
+          ),
+        );
+        for (const entry of parsed.entries) {
+          indexByFile.set(entry.fileName, entry);
+          if (matchesQuery([entry.title, entry.fileName, entry.hook], normalizedQuery)) {
+            upsertHit(hitByFile, {
+              storeKey: store.key,
+              storePath: store.path,
+              fileName: entry.fileName,
+              title: entry.title,
+              hook: entry.hook,
+              matchedIn: ["index"],
+              snippet: entry.hook,
+            });
+          }
+        }
+      }
+
+      const files = (await args.backend.listMarkdownFiles(store.path))
+        .filter((file) => file.endsWith(".md") && file !== "MEMORY.md" && isSafeMemoryFileName(file))
+        .sort();
+      for (const file of files) {
+        const contents = await args.backend.readText(join(store.path, file));
+        if (contents === null) continue;
+        try {
+          const record = parseMemoryFile(contents);
+          const indexEntry = indexByFile.get(file);
+          const searchable = [
+            file,
+            record.name,
+            record.description,
+            ...Object.entries(record.metadata).flatMap(([key, value]) => [key, value]),
+            record.body,
+          ];
+          if (!matchesQuery(searchable, normalizedQuery)) continue;
           upsertHit(hitByFile, {
             storeKey: store.key,
             storePath: store.path,
-            fileName: entry.fileName,
-            title: entry.title,
-            hook: entry.hook,
-            matchedIn: ["index"],
-            snippet: entry.hook,
+            fileName: file,
+            title: record.description || indexEntry?.title || record.name || file,
+            hook: indexEntry?.hook || record.description || record.name || file,
+            matchedIn: ["body"],
+            snippet: snippetFor(record.body || record.description || record.name, query),
           });
+        } catch (error) {
+          warnings.push(`${store.key}/${file}: failed to parse memory file: ${error instanceof Error ? error.message : String(error)}`);
         }
       }
-    }
 
-    const files = (await args.backend.listMarkdownFiles(store.path))
-      .filter((file) => file.endsWith(".md") && file !== "MEMORY.md" && isSafeMemoryFileName(file))
-      .sort();
-    for (const file of files) {
-      const contents = await args.backend.readText(join(store.path, file));
-      if (contents === null) continue;
-      try {
-        const record = parseMemoryFile(contents);
-        const indexEntry = indexByFile.get(file);
-        const searchable = [
-          file,
-          record.name,
-          record.description,
-          ...Object.entries(record.metadata).flatMap(([key, value]) => [key, value]),
-          record.body,
-        ];
-        if (!matchesQuery(searchable, normalizedQuery)) continue;
-        upsertHit(hitByFile, {
-          storeKey: store.key,
-          storePath: store.path,
-          fileName: file,
-          title: record.description || indexEntry?.title || record.name || file,
-          hook: indexEntry?.hook || record.description || record.name || file,
-          matchedIn: ["body"],
-          snippet: snippetFor(record.body || record.description || record.name, query),
-        });
-      } catch (error) {
-        warnings.push(`${store.key}/${file}: failed to parse memory file: ${error instanceof Error ? error.message : String(error)}`);
-      }
+      hits.push(...[...hitByFile.values()].sort((a, b) => a.fileName.localeCompare(b.fileName)));
+    } catch (error) {
+      warnings.push(`${store.key}: failed to search store: ${error instanceof Error ? error.message : String(error)}`);
     }
-
-    hits.push(...[...hitByFile.values()].sort((a, b) => a.fileName.localeCompare(b.fileName)));
   }
 
   return { query, hits, warnings };

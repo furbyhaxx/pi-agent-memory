@@ -62,4 +62,18 @@ assert.equal(indexSelection.selected.length, 1);
 assert.equal(indexSelection.selected[0].fileName, "local-api-port.md");
 assert.equal(indexSelection.shortlist.some((entry) => entry.fileName === "prefer-short-commit-messages.md"), false);
 
+const ambiguous = await selectRecallCandidates({
+  userPrompt: "same named memory",
+  entries: [
+    { storeKind: "shared" as const, storeKey: "personalShared", title: "Same", fileName: "same.md", hook: "same named memory shared" },
+    { storeKind: "host-local" as const, storeKey: "personalLocal", title: "Same", fileName: "same.md", hook: "same named memory local" },
+  ],
+  maxCandidates: 2,
+  maxInjected: 2,
+  selectionRunner: async () => ["personalLocal:same.md"],
+});
+assert.deepEqual(ambiguous.shortlist.map((item) => item.memoryKey).sort(), ["personalLocal:same.md", "personalShared:same.md"]);
+assert.equal(ambiguous.selected.length, 1);
+assert.equal(ambiguous.selected[0].storeKey, "personalLocal");
+
 console.log("recall tests passed");

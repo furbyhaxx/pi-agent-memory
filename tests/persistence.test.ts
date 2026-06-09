@@ -9,7 +9,9 @@ import {
   applyPersistenceDecisions,
   extractPersistenceCandidates,
   persistExchangeMemories,
+  runMergeDecisionWithModelRouter,
   runSaveExtractionWithModelRouter,
+  sanitizeExchangeTextForSaveExtractionModel,
   shouldUseHostLocalStore,
 } from "../src/persistence.ts";
 
@@ -228,9 +230,10 @@ const extracted = await extractPersistenceCandidates({
 });
 assert.equal(extracted.source, "deterministic");
 assert.equal(extracted.candidates.length >= 6, true);
-assert.equal(extracted.candidates.some((candidate) => candidate.metadata.type === "preference"), true);
-assert.equal(extracted.candidates.some((candidate) => candidate.metadata.type === "decision" && candidate.metadata.scope === "project"), true);
+assert.equal(extracted.candidates.some((candidate) => candidate.metadata.type === "user"), true);
+assert.equal(extracted.candidates.some((candidate) => candidate.metadata.type === "project" && candidate.metadata.scope === "project"), true);
 assert.equal(extracted.candidates.some((candidate) => candidate.metadata.type === "reference"), true);
+assert.equal(extracted.candidates.every((candidate) => ["user", "feedback", "project", "reference"].includes(candidate.metadata.type)), true);
 assert.equal(extracted.candidates.every((candidate) => !candidate.fileName.includes("/")), true);
 
 const roleAwareExtracted = await extractPersistenceCandidates({
@@ -273,6 +276,7 @@ const llmExtracted = await extractPersistenceCandidates({
 assert.equal(llmExtracted.source, "llm");
 assert.equal(llmExtracted.candidates.length, 1);
 assert.equal(llmExtracted.candidates[0].fileName, "llm-extracted-preference.md");
+assert.equal(llmExtracted.candidates[0].metadata.type, "user");
 
 const llmExtractedWithModelUsage = await extractPersistenceCandidates({
   exchangeText: "remember that model metadata should be surfaced.",
@@ -321,6 +325,67 @@ assert.equal(routerFallbackExtracted.source, "deterministic-fallback");
 assert.equal(routerFallbackExtracted.candidates.some((candidate) => candidate.body.includes("model-router fallback works")), true);
 assert.match(routerFallbackExtracted.warnings[0], /saveExtraction model extraction failed/);
 
+const sanitizedForModel = sanitizeExchangeTextForSaveExtractionModel([
+  "user: remember that public facts are ok.",
+  "tool: api_key=super-secret-value\nraw tool output should not be sent",
+  "assistant: token=assistant-secret",
+].join("\n"));
+assert.equal(sanitizedForModel.includes("raw tool output"), false);
+assert.equal(sanitizedForModel.includes("super-secret-value"), false);
+assert.equal(sanitizedForModel.includes("assistant-secret"), false);
+assert.equal(sanitizedForModel.includes("[redacted tool output]"), true);
+
+let extractorPrompt = "";
+await extractPersistenceCandidates({
+  exchangeText: "tool: token=tool-secret\nuser: remember that prompts are sanitized.",
+  llmExtractor: async (prompt) => {
+    extractorPrompt = prompt;
+    return JSON.stringify({ candidates: [] });
+  },
+});
+assert.equal(extractorPrompt.includes("tool-secret"), false);
+assert.equal(extractorPrompt.includes("[redacted tool output]"), true);
+
+await backend.writeText(join(storeDir, "merge-target.md"), `---\nname: merge-target\ndescription: Merge target\nmetadata: {}\n---\nOld body.\n`);
+await backend.writeText(join(storeDir, "MEMORY.md"), "- [Merge target](merge-target.md) — Merge target\n");
+const mergedWithModel = await applyPersistenceDecisions({
+  backend,
+  storeDir,
+  archiveStamp: "2026-06-09T12-05-00Z",
+  candidates: [
+    {
+      fileName: "merge-target.md",
+      title: "Merge target",
+      description: "Merge target",
+      body: "New body.",
+      metadata: { type: "reference", scope: "personal", portability: "shared" },
+      confidence: 0.95,
+    },
+  ],
+  mergeDecisionRunner: async () => ({
+    text: JSON.stringify({ action: "merge", body: "Old body.\nNew body.", metadata: { type: "preference" } }),
+    usedModelRef: "test/merge",
+    usedSessionFallback: false,
+  }),
+});
+assert.equal(mergedWithModel.updated, 1);
+assert.equal(mergedWithModel.mergeDecisionCount, 1);
+assert.equal(mergedWithModel.mergeDecisionUsedModelRef, "test/merge");
+assert.equal(parseMemoryFile((await backend.readText(join(storeDir, "merge-target.md"))) ?? "").body.includes("Old body.\nNew body."), true);
+assert.equal(parseMemoryFile((await backend.readText(join(storeDir, "merge-target.md"))) ?? "").metadata.type, "user");
+
+await assert.rejects(
+  () => runMergeDecisionWithModelRouter({
+    prompt: "conflict",
+    configuredChain: ["missing/model"],
+    modelRegistry: {
+      find: () => undefined,
+      getApiKeyAndHeaders: async () => ({ ok: false, error: "unavailable" }),
+    },
+  }),
+  /All model attempts failed for mergeDecision/,
+);
+
 const routeRoot = mkdtempSync(join(tmpdir(), "pi-agent-memory-route-"));
 const routeStores = {
   personalShared: join(routeRoot, "shared", "personal"),
@@ -357,6 +422,38 @@ assert.equal((await readStoreMetadata({ backend, storeDir: routeStores.personalS
 assert.equal((await readStoreMetadata({ backend, storeDir: routeStores.personalLocal })).metadata?.mutationCountSinceLastDream, 1);
 assert.equal((await readStoreMetadata({ backend, storeDir: routeStores.projectShared })).metadata?.mutationCountSinceLastDream, 1);
 assert.equal((await readStoreMetadata({ backend, storeDir: routeStores.projectLocal })).metadata?.mutationCountSinceLastDream, 1);
+
+const degradedRouteRoot = mkdtempSync(join(tmpdir(), "pi-agent-memory-degraded-persist-"));
+const degradedStores = {
+  personalShared: join(degradedRouteRoot, "shared", "personal"),
+  personalLocal: join(degradedRouteRoot, "hosts", "host-a", "personal"),
+  sharedPortable: true,
+};
+const degradedPersistenceBackend = {
+  ...backend,
+  async readText(path: string) {
+    if (path.startsWith(degradedStores.personalShared)) throw new Error("shared read unavailable");
+    return backend.readText(path);
+  },
+  async writeText(path: string, contents: string) {
+    if (path.startsWith(degradedStores.personalShared)) throw new Error("shared write unavailable");
+    return backend.writeText(path, contents);
+  },
+};
+const degradedPersistence = await persistExchangeMemories({
+  backend: degradedPersistenceBackend,
+  stores: degradedStores,
+  hostId: "host-a",
+  archiveStamp: "2026-06-09T12-03-30Z",
+  exchangeText: [
+    "I prefer local overlays survive shared failures.",
+    "Remember that the dev server runs on localhost port 3000.",
+  ].join("\n"),
+});
+assert.equal(degradedPersistence.created, 1);
+assert.equal(degradedPersistence.skipped, 1);
+assert.equal(degradedPersistence.perStore.personalLocal?.created, 1);
+assert.equal(degradedPersistence.warnings.some((warning) => warning.includes("personalShared/store persistence failed")), true);
 
 const noProjectRoot = mkdtempSync(join(tmpdir(), "pi-agent-memory-no-project-route-"));
 const noProjectStores = {

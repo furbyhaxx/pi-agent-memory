@@ -74,6 +74,28 @@ assert.equal(repairedIndex?.includes("valid.md"), true);
 assert.equal(repairedIndex?.includes("broken.md"), false);
 assert.equal(repairedIndex?.includes("stale.md"), false);
 
+const verifiedPruneStore = join(root, "verified-prune", "personal");
+await backend.writeText(join(verifiedPruneStore, "a-first.md"), `---\nname: a-first\ndescription: Verified duplicate\nmetadata: {}\n---\nKeep this one.\n`);
+await backend.writeText(join(verifiedPruneStore, "b-second.md"), `---\nname: b-second\ndescription: Verified duplicate\nmetadata: {}\n---\nDo not archive this one.\n`);
+const stalenessPrompts: string[] = [];
+const verifiedPruned = await pruneActiveStores({
+  backend,
+  stores: {
+    personalShared: verifiedPruneStore,
+    personalLocal: join(root, "verified-prune", "local-empty"),
+    sharedPortable: false,
+  },
+  hostId: "host-a",
+  now: () => Date.parse("2026-06-09T12:40:00.000Z"),
+  stalenessVerifier: async (prompt) => {
+    stalenessPrompts.push(prompt);
+    return JSON.stringify({ archive: false, reason: "not stale" });
+  },
+});
+assert.equal(stalenessPrompts[0].includes("Do not archive this one."), true);
+assert.equal(await backend.readText(join(verifiedPruneStore, "b-second.md")) !== null, true);
+assert.equal(verifiedPruned.results.find((result) => result.storeKey === "personalShared")?.warnings.some((warning) => warning.includes("duplicate archive rejected by stalenessVerification")), true);
+
 const archiveFailureStore = join(root, "archive-failure", "personal");
 await backend.writeText(join(archiveFailureStore, "a-first.md"), `---\nname: a-first\ndescription: Collision title\nmetadata: {}\n---\nKeep this one.\n`);
 await backend.writeText(join(archiveFailureStore, "b-second.md"), `---\nname: b-second\ndescription: Collision title\nmetadata: {}\n---\nArchive succeeds.\n`);

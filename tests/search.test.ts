@@ -51,6 +51,24 @@ assert.equal(indexResults.hits[0].matchedIn.includes("body"), true);
 const bodyOnlyUnindexed = await searchMemoryStores({ backend, stores, query: "blue pipeline" });
 assert.deepEqual(bodyOnlyUnindexed.hits.map((hit) => `${hit.storeKey}/${hit.fileName}`), ["projectLocal/project-note.md"]);
 
+const degradedSearch = await searchMemoryStores({
+  backend: {
+    ...backend,
+    async readText(path) {
+      if (path.startsWith(stores.personalShared)) throw new Error("shared unavailable");
+      return backend.readText(path);
+    },
+    async listMarkdownFiles(path) {
+      if (path.startsWith(stores.personalShared)) throw new Error("shared unavailable");
+      return backend.listMarkdownFiles(path);
+    },
+  },
+  stores,
+  query: "blue pipeline",
+});
+assert.deepEqual(degradedSearch.hits.map((hit) => `${hit.storeKey}/${hit.fileName}`), ["projectLocal/project-note.md"]);
+assert.equal(degradedSearch.warnings.some((warning) => warning.includes("personalShared: failed to search store")), true);
+
 const report = renderMemorySearchReport({ query: "localhost", result: bodyResults });
 assert.equal(report.includes("pi-agent-memory search"), true);
 assert.equal(report.includes("personalShared/local-api.md"), true);

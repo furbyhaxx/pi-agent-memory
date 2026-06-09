@@ -49,6 +49,7 @@ Example:
   "memory": {
     "sharedRoot": "/path/to/portable/pi-memory",
     "hostId": "work-laptop",
+    "projectId": "optional-manual-project-id",
     "recall": {
       "maxCandidates": 8,
       "maxInjected": 5,
@@ -73,11 +74,12 @@ Example:
 
 - `sharedRoot`: portable shared memory root. If omitted, shared stores fall back under the pi agent directory.
 - `hostId`: host-local store id. If omitted, the current hostname is slugified.
+- `projectId`: optional manual project-store id override. When set, it is slugified and used instead of the computed fingerprint registry mapping.
 - `recall.maxCandidates`: number of indexed memories shortlisted before injection.
 - `recall.maxInjected`: maximum full memory bodies injected into a turn.
 - `recall.maxReminderChars`: maximum characters in the injected memory reminder.
 - `dream.*`: thresholds for scheduled dream maintenance.
-- `modelChains.*`: ordered model references for each LLM-assisted action. Model references use `provider/model-id` or `provider/model-id:thinkingLevel`. Empty chains use the current session model as an implicit fallback when available; otherwise deterministic behavior is used. `mergeDecision` and `stalenessVerification` are parsed and reported but are not used by a runtime action in this release.
+- `modelChains.*`: ordered model references for each LLM-assisted action. Model references use `provider/model-id` or `provider/model-id:thinkingLevel`. Empty chains use the current session model as an implicit fallback when available; otherwise deterministic behavior is used. `mergeDecision` is used when persistence encounters an existing/superseded memory conflict; `stalenessVerification` is used before dream/prune archives when available.
 
 ## Commands
 
@@ -111,7 +113,7 @@ When `sharedRoot` is not configured, the shared root falls back to:
 ${PI_CODING_AGENT_DIR:-~/.pi/agent}/pi-agent-memory/shared-fallback/
 ```
 
-Project stores are enabled only when the project is trusted. Stable project ids are recorded in:
+Project stores are enabled only when the project is trusted. If `memory.projectId` is configured, that slugified override is used for project store paths. Otherwise stable project ids are recorded in:
 
 ```text
 ${PI_CODING_AGENT_DIR:-~/.pi/agent}/pi-agent-memory/registry/projects.json
@@ -139,11 +141,11 @@ On session start the extension:
 5. Loads indexed memory entries from active stores.
 6. Runs scheduled dream maintenance when all configured dream thresholds are due.
 
-Before each agent turn, it reloads active `MEMORY.md` indexes, selects matching memories for the user prompt, loads selected memory bodies, optionally uses configured/session models for selection and synthesis, and injects a `<memory-runtime>` reminder into the system prompt when selected memories produce reminder text.
+Before each agent turn, it reloads active `MEMORY.md` indexes, selects matching memories for the user prompt, loads selected memory bodies, optionally uses configured/session models for selection and synthesis, and injects a `<memory-runtime>` reminder into the system prompt when selected memories produce reminder text. Recall candidates include store/source identity so same-named memories from different stores remain distinguishable, and injected reminders are framed as background context to verify.
 
-After each agent turn, it extracts durable memories from the exchange, writes created/updated markdown memory files into the appropriate shared or host-local store, refreshes `MEMORY.md`, increments mutation counters, refreshes recall state, and may run scheduled dream maintenance if thresholds are due. Extraction uses the `saveExtraction` model chain or session-model fallback when available; otherwise deterministic extraction is used. Secret-looking or low-confidence candidates are skipped.
+After each agent turn, it extracts durable memories from the exchange, writes created/updated markdown memory files into the appropriate shared or host-local store, refreshes `MEMORY.md`, increments mutation counters, refreshes recall state, and may run scheduled dream maintenance if thresholds are due. Extraction uses the `saveExtraction` model chain or session-model fallback when available; otherwise deterministic extraction is used. Raw tool output and obvious secret-bearing text are redacted before model extraction, and secret-looking or low-confidence candidates are skipped. If one store is unavailable, other active stores continue operating and warnings are recorded.
 
-Dream maintenance considers active stores and recent transcript previews. With a usable `dream` model chain or session model it can apply model-planned creates/archives; otherwise it performs deterministic prune/reindex maintenance. Dream runs update `lastDreamAt` and reset dream session/mutation counters.
+Dream maintenance considers full active memory bodies and recent transcript previews discovered recursively under Pi session directories. With a usable `dream` model chain or session model it can apply model-planned creates/archives; otherwise it performs deterministic prune/reindex maintenance. Dream runs update `lastDreamAt` and reset dream session/mutation counters.
 
 Trust gating follows pi project trust:
 

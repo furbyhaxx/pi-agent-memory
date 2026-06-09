@@ -199,7 +199,7 @@ export class MemoryEngine {
     return [
       "pi-agent-memory recall-debug",
       `- prompt: ${this.lastRecallDebug.prompt}`,
-      `- shortlist: ${this.lastRecallDebug.shortlist.map((entry) => `${entry.fileName} (${entry.score})`).join(", ") || "(none)"}`,
+      `- shortlist: ${this.lastRecallDebug.shortlist.map((entry) => `${entry.memoryKey ?? entry.fileName} (${entry.score})`).join(", ") || "(none)"}`,
       `- selected: ${this.lastRecallDebug.selected.join(", ") || "(none)"}`,
       "- reminder:",
       this.lastRecallDebug.reminder || "(empty)",

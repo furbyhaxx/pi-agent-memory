@@ -49,6 +49,7 @@ writeFileSync(
           maxInjected: 3,
           maxReminderChars: 40,
         },
+        projectId: "manual-project-id",
         dream: {
           minSessions: 2,
         },
@@ -65,6 +66,7 @@ assert.equal(loaded.config.memory.recall.maxCandidates, 6);
 assert.equal(loaded.config.memory.recall.maxInjected, 3);
 assert.equal(loaded.config.memory.recall.maxReminderChars, 40);
 assert.equal(loaded.config.memory.dream.minSessions, 2);
+assert.equal(loaded.config.memory.projectId, "manual-project-id");
 assert.deepEqual(loaded.config.memory.modelChains.recallSelection, ["google/gemini-2.5-flash"]);
 assert.deepEqual(loaded.config.memory.modelChains.dream, ["anthropic/claude-sonnet-4.5:high"]);
 assert.deepEqual(loaded.sources, [

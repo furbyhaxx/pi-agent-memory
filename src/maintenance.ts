@@ -4,6 +4,7 @@ import { isSafeMemoryFileName, parseMemoryFile, renderMemoryIndex, type MemoryIn
 import type { MemoryStoreKey } from "./engine.ts";
 import { listActiveStores, type ResolvedStorePaths } from "./stores.ts";
 import { touchStoreMaintenance } from "./store-metadata.ts";
+import type { StalenessVerifier } from "./dream.ts";
 
 export interface ReindexStoreResult {
   entriesWritten: number;
@@ -102,6 +103,7 @@ export async function pruneActiveStores(args: {
   hostId: string;
   projectId?: string;
   now?: () => number;
+  stalenessVerifier?: StalenessVerifier;
 }): Promise<ActiveStoresMaintenanceResult> {
   const maintenanceAt = new Date((args.now ?? Date.now)()).toISOString();
   const archiveStamp = archiveStampFor(maintenanceAt);
@@ -115,6 +117,8 @@ export async function pruneActiveStores(args: {
         backend: args.backend,
         storeDir: store.path,
         archiveStamp,
+        storeKey: store.key,
+        stalenessVerifier: args.stalenessVerifier,
       });
       archivedFiles = archived.archivedFiles;
       warnings.push(...archived.warnings);
@@ -154,6 +158,8 @@ export async function archiveDuplicateTitleMemoriesInStore(args: {
   backend: MemoryBackend;
   storeDir: string;
   archiveStamp: string;
+  storeKey?: MemoryStoreKey;
+  stalenessVerifier?: StalenessVerifier;
 }): Promise<ArchiveDuplicateTitleMemoriesResult> {
   const files = (await args.backend.listMarkdownFiles(args.storeDir))
     .filter((file) => file.endsWith(".md") && file !== "MEMORY.md" && isSafeMemoryFileName(file))
@@ -184,6 +190,18 @@ export async function archiveDuplicateTitleMemoriesInStore(args: {
       continue;
     }
     try {
+      if (args.stalenessVerifier) {
+        const verification = await verifyDuplicateArchiveWithFallback({
+          verifier: args.stalenessVerifier,
+          prompt: buildDuplicateStalenessPrompt({ storeKey: args.storeKey, fileName: file, keptFileName: firstFileByTitle.get(titleKey) ?? "(unknown)", memoryText: contents }),
+          warnings,
+          fileName: file,
+        });
+        if (!verification.archive) {
+          warnings.push(`${file}: duplicate archive rejected by stalenessVerification${verification.reason ? `: ${verification.reason}` : ""}`);
+          continue;
+        }
+      }
       await args.backend.archiveFile({ storeDir: args.storeDir, fileName: file, archiveStamp: args.archiveStamp });
       archivedFiles.push(file);
     } catch (error) {
@@ -219,6 +237,35 @@ export function renderPruneReport(result: ActiveStoresMaintenanceResult): string
       ...(store.warnings.length ? store.warnings.map((warning) => `    warning: ${warning}`) : []),
     ]),
   ].join("\n");
+}
+
+async function verifyDuplicateArchiveWithFallback(args: { verifier: StalenessVerifier; prompt: string; warnings: string[]; fileName: string }): Promise<{ archive: boolean; reason?: string }> {
+  try {
+    const result = await args.verifier(args.prompt);
+    return parseStalenessResult(typeof result === "string" ? result : result.text);
+  } catch (error) {
+    args.warnings.push(`${args.fileName}: stalenessVerification failed; used deterministic archive fallback: ${error instanceof Error ? error.message : String(error)}`);
+    return { archive: true, reason: "verification fallback" };
+  }
+}
+
+function buildDuplicateStalenessPrompt(args: { storeKey?: MemoryStoreKey; fileName: string; keptFileName: string; memoryText: string }): string {
+  return [
+    `Store: ${args.storeKey ?? "unknown"}`,
+    `Duplicate candidate to archive: ${args.fileName}`,
+    `Kept duplicate title file: ${args.keptFileName}`,
+    "Memory body:",
+    args.memoryText,
+  ].join("\n");
+}
+
+function parseStalenessResult(raw: string): { archive: boolean; reason?: string } {
+  const trimmed = raw.trim();
+  const parsed = JSON.parse(trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1] ?? trimmed.match(/(\{[\s\S]*\})/)?.[1] ?? trimmed);
+  return {
+    archive: parsed?.archive === true || parsed?.stale === true,
+    reason: typeof parsed?.reason === "string" ? parsed.reason : undefined,
+  };
 }
 
 function memoryTitle(record: { name: string; description: string }, fileName: string): string {

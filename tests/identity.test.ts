@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   normalizeGitRemote,
+  resolveConfiguredProjectId,
   resolveHostId,
   resolveProjectFingerprint,
   resolveStableProjectId,
@@ -14,6 +15,7 @@ assert.equal(normalizeGitRemote("https://github.com/furbyhaxx/pi-agent-memory.gi
 assert.equal(resolveHostId({ configuredHostId: "main-dev-box", hostname: "ignored-host" }), "main-dev-box");
 assert.equal(resolveHostId({ configuredHostId: undefined, hostname: "Dev Host 01" }), "dev-host-01");
 assert.equal(resolveHostId({ configuredHostId: "!!!", hostname: "" }), "unknown-host");
+assert.equal(resolveConfiguredProjectId("../Manual Project!!"), "manual-project");
 assert.equal(
   resolveProjectFingerprint({
     normalizedRemote: "github.com/furbyhaxx/pi-agent-memory",

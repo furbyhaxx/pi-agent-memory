@@ -2,6 +2,8 @@ import { completeTextWithFallback, type ModelRouterRegistry } from "./model-rout
 
 export interface RecallIndexEntry {
   storeKind: "shared" | "host-local";
+  storeKey?: string;
+  source?: string;
   title: string;
   fileName: string;
   hook: string;
@@ -14,13 +16,13 @@ export interface RecallEntry extends RecallIndexEntry {
 
 export interface RecallDebugSnapshot {
   prompt: string;
-  shortlist: Array<{ fileName: string; score: number }>;
+  shortlist: Array<{ memoryKey?: string; fileName: string; source?: string; score: number }>;
   selected: string[];
   reminder: string;
 }
 
 export interface RecallSelection<T extends RecallIndexEntry> {
-  shortlist: Array<{ entry: T; fileName: string; score: number }>;
+  shortlist: Array<{ entry: T; memoryKey: string; fileName: string; source: string; score: number }>;
   selected: T[];
 }
 
@@ -43,7 +45,7 @@ export async function selectRecallCandidates<T extends RecallIndexEntry>(args: {
   selectionRunner?: (candidates: T[]) => Promise<string[]>;
 }): Promise<RecallSelection<T>> {
   const shortlist = [...args.entries]
-    .map((entry) => ({ entry, fileName: entry.fileName, score: scoreRecallCandidate(entry, args.userPrompt) }))
+    .map((entry) => ({ entry, memoryKey: recallMemoryKey(entry), fileName: entry.fileName, source: recallSourceLabel(entry), score: scoreRecallCandidate(entry, args.userPrompt) }))
     .filter((item) => item.score > 0)
     .sort((a, b) => b.score - a.score)
     .slice(0, args.maxCandidates);
@@ -54,7 +56,7 @@ export async function selectRecallCandidates<T extends RecallIndexEntry>(args: {
 
   const selected = shortlist
     .map((item) => item.entry)
-    .filter((entry) => !selection || selection.has(entry.fileName))
+    .filter((entry) => !selection || selection.has(recallMemoryKey(entry)) || selection.has(entry.fileName))
     .slice(0, args.maxInjected);
 
   return { shortlist, selected };
@@ -93,8 +95,8 @@ export async function buildRecallReminder(args: {
   };
 }
 
-export function renderRecallReminder(entries: RecallEntry[], maxReminderChars?: number): string {
-  return enforceMaxReminderChars(renderDeterministicReminder(entries), maxReminderChars);
+export function renderRecallReminder(entries: RecallEntry[], maxReminderChars?: number, options: { hostId?: string } = {}): string {
+  return enforceMaxReminderChars(renderDeterministicReminder(entries, options), maxReminderChars);
 }
 
 export async function runRecallSelectionWithModelRouter(args: {
@@ -105,7 +107,7 @@ export async function runRecallSelectionWithModelRouter(args: {
   modelRegistry: ModelRouterRegistry;
   signal?: AbortSignal;
   now?: () => number;
-}): Promise<{ fileNames: string[]; usedModelRef: string; usedSessionFallback: boolean }> {
+}): Promise<{ fileNames?: string[]; memoryKeys?: string[]; usedModelRef: string; usedSessionFallback: boolean }> {
   const result = await completeTextWithFallback({
     action: "recallSelection",
     configuredChain: args.configuredChain,
@@ -113,19 +115,20 @@ export async function runRecallSelectionWithModelRouter(args: {
     modelRegistry: args.modelRegistry,
     systemPrompt: [
       "Select pi-agent-memory files relevant to the user prompt.",
-      "Return strict JSON only: {\"fileNames\":[string]}.",
-      "Only choose file names from the provided candidates.",
+      "Return strict JSON only: {\"memoryKeys\":[string]} (or legacy {\"fileNames\":[string]}).",
+      "Prefer memoryKeys because different stores may contain same-named files.",
+      "Only choose keys from the provided candidates.",
     ].join("\n"),
     userPrompt: [
       `User prompt: ${args.userPrompt}`,
       "Candidates:",
-      ...args.candidates.map((entry) => `- ${entry.fileName}: ${entry.title} — ${entry.hook}`),
+      ...args.candidates.map((entry) => `- ${recallMemoryKey(entry)} [${recallSourceLabel(entry)}] ${entry.fileName}: ${entry.title} — ${entry.hook}`),
     ].join("\n"),
     signal: args.signal,
     now: args.now,
   });
   return {
-    fileNames: parseSelectedFileNames(result.text),
+    memoryKeys: parseSelectedMemoryKeys(result.text),
     usedModelRef: result.usedModelRef,
     usedSessionFallback: result.usedSessionFallback,
   };
@@ -139,6 +142,7 @@ export async function runRecallSynthesisWithModelRouter(args: {
   modelRegistry: ModelRouterRegistry;
   signal?: AbortSignal;
   now?: () => number;
+  hostId?: string;
 }): Promise<{ text: string; usedModelRef: string; usedSessionFallback: boolean }> {
   return completeTextWithFallback({
     action: "recallSynthesis",
@@ -147,12 +151,14 @@ export async function runRecallSynthesisWithModelRouter(args: {
     modelRegistry: args.modelRegistry,
     systemPrompt: [
       "Synthesize selected pi-agent-memory entries into a concise runtime reminder.",
-      "Preserve factual details. Do not invent new facts.",
+      "Frame memories as background context that the agent must verify before relying on it.",
+      "Preserve source/store identity for each relevant memory. Do not invent new facts.",
     ].join("\n"),
     userPrompt: [
       `User prompt: ${args.userPrompt}`,
+      `Host identity for host-local memories: ${args.hostId ?? "unknown"}`,
       "Selected memories:",
-      ...args.entries.map((entry) => `## ${entry.title} (${entry.fileName})\n${entry.description}\n${entry.body}`),
+      ...args.entries.map((entry) => `## ${entry.title} (${recallMemoryKey(entry)}; ${recallSourceLabel(entry)}; ${entry.fileName}${entry.storeKind === "host-local" && args.hostId ? `; host=${args.hostId}` : ""})\n${entry.description}\n${entry.body}`),
     ].join("\n\n"),
     signal: args.signal,
     now: args.now,
@@ -161,14 +167,19 @@ export async function runRecallSynthesisWithModelRouter(args: {
 
 export function buildRecallDebugSnapshot(args: {
   userPrompt: string;
-  shortlist: Array<{ fileName: string; score: number }>;
+  shortlist: Array<{ entry?: RecallIndexEntry; memoryKey?: string; fileName: string; source?: string; score: number }>;
   selected: RecallIndexEntry[];
   reminder: string;
 }): RecallDebugSnapshot {
   return {
     prompt: args.userPrompt,
-    shortlist: args.shortlist.map((item) => ({ fileName: item.fileName, score: item.score })),
-    selected: args.selected.map((entry) => entry.fileName),
+    shortlist: args.shortlist.map((item) => ({
+      memoryKey: item.memoryKey ?? (item.entry ? recallMemoryKey(item.entry) : item.fileName),
+      fileName: item.fileName,
+      source: item.source ?? (item.entry ? recallSourceLabel(item.entry) : "unknown store"),
+      score: item.score,
+    })),
+    selected: args.selected.map((entry) => recallMemoryKey(entry)),
     reminder: args.reminder,
   };
 }
@@ -179,11 +190,12 @@ export function enforceMaxReminderChars(reminder: string, maxReminderChars?: num
   return reminder.length > maxReminderChars ? reminder.slice(0, maxReminderChars) : reminder;
 }
 
-function parseSelectedFileNames(raw: string): string[] {
+function parseSelectedMemoryKeys(raw: string): string[] {
   const parsed = parseJson(raw);
   if (Array.isArray(parsed)) return parsed.filter((value): value is string => typeof value === "string");
+  if (isRecord(parsed) && Array.isArray(parsed.memoryKeys)) return parsed.memoryKeys.filter((value): value is string => typeof value === "string");
   if (isRecord(parsed) && Array.isArray(parsed.fileNames)) return parsed.fileNames.filter((value): value is string => typeof value === "string");
-  throw new Error("recallSelection did not return fileNames");
+  throw new Error("recallSelection did not return memoryKeys");
 }
 
 function parseJson(raw: string): unknown {
@@ -201,17 +213,26 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function renderDeterministicReminder(entries: RecallEntry[]): string {
+function renderDeterministicReminder(entries: RecallEntry[], options: { hostId?: string } = {}): string {
+  if (entries.length === 0) return "";
   const shared = entries.filter((entry) => entry.storeKind === "shared");
   const local = entries.filter((entry) => entry.storeKind === "host-local");
-  const lines: string[] = [];
+  const lines: string[] = ["Memory background context (verify before relying on it):"];
   if (shared.length > 0) {
     lines.push("Shared memory:");
-    for (const entry of shared) lines.push(`- ${entry.description}: ${entry.body}`);
+    for (const entry of shared) lines.push(`- [${recallMemoryKey(entry)}; ${recallSourceLabel(entry)}] ${entry.description}: ${entry.body}`);
   }
   if (local.length > 0) {
-    lines.push("Host-local memory:");
-    for (const entry of local) lines.push(`- ${entry.description}: ${entry.body}`);
+    lines.push(`Host-local memory${options.hostId ? ` for host ${options.hostId}` : ""}:`);
+    for (const entry of local) lines.push(`- [${recallMemoryKey(entry)}; ${recallSourceLabel(entry)}] ${entry.description}: ${entry.body}`);
   }
   return lines.join("\n");
+}
+
+export function recallMemoryKey(entry: RecallIndexEntry): string {
+  return entry.storeKey ? `${entry.storeKey}:${entry.fileName}` : entry.fileName;
+}
+
+export function recallSourceLabel(entry: RecallIndexEntry): string {
+  return entry.source ?? (entry.storeKey ? `${entry.storeKey} ${entry.storeKind}` : entry.storeKind);
 }

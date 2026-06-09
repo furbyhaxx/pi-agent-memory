@@ -30,6 +30,7 @@ export interface MemoryModelChains {
 export interface MemorySettings {
   sharedRoot?: string;
   hostId?: string;
+  projectId?: string;
   recall: MemoryRecallConfig;
   dream: MemoryDreamConfig;
   modelChains: MemoryModelChains;

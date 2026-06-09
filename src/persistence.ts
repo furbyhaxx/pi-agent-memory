@@ -4,7 +4,7 @@ import { completeSimple, type AssistantMessage, type Model } from "@earendil-wor
 import type { MemoryBackend } from "./backend.ts";
 import type { MemoryStoreKey } from "./engine.ts";
 import { parseMemoryIndexWithWarnings, renderMemoryFile, renderMemoryIndex, type MemoryRecord } from "./memory-files.ts";
-import { completeWithFallback } from "./model-router.ts";
+import { completeTextWithFallback, completeWithFallback } from "./model-router.ts";
 import { incrementStoreMutationCount, type StoreMetadataContext } from "./store-metadata.ts";
 import type { ResolvedStorePaths } from "./stores.ts";
 
@@ -32,6 +32,9 @@ export interface StorePersistenceSummary {
   updated: number;
   skipped: number;
   warnings?: string[];
+  mergeDecisionCount?: number;
+  mergeDecisionUsedModelRef?: string;
+  mergeDecisionUsedSessionFallback?: boolean;
 }
 
 export interface PersistenceOutcome extends StorePersistenceSummary {
@@ -41,6 +44,9 @@ export interface PersistenceOutcome extends StorePersistenceSummary {
   perStore: Partial<Record<MemoryStoreKey, StorePersistenceSummary>>;
   usedModelRef?: string;
   usedSessionFallback?: boolean;
+  mergeDecisionCount?: number;
+  mergeDecisionUsedModelRef?: string;
+  mergeDecisionUsedSessionFallback?: boolean;
 }
 
 export interface SaveExtractionRunnerResult {
@@ -50,6 +56,14 @@ export interface SaveExtractionRunnerResult {
 }
 
 export type SaveExtractionRunner = (prompt: string) => Promise<string | SaveExtractionRunnerResult>;
+
+export interface MergeDecisionRunnerResult {
+  text: string;
+  usedModelRef?: string;
+  usedSessionFallback?: boolean;
+}
+
+export type MergeDecisionRunner = (prompt: string) => Promise<string | MergeDecisionRunnerResult>;
 
 interface PersistenceModelRegistry {
   find(provider: string, modelId: string): Model<any> | undefined;
@@ -61,7 +75,7 @@ const SAVE_EXTRACTION_SYSTEM_PROMPT = [
   "Return strict JSON only: {\"candidates\":[{\"title\":string,\"description\":string,\"body\":string,\"metadata\":object,\"confidence\":number}]}",
   "Only include stable preferences, explicit instructions, durable decisions, or external references.",
   "Do not include secrets, credentials, one-off transient tasks, or low-confidence guesses.",
-  "Use metadata.scope as \"personal\" or \"project\" and metadata.type as preference, instruction, decision, or reference.",
+  "Use metadata.scope as \"personal\" or \"project\" and metadata.type as user, feedback, project, or reference."
 ].join("\n");
 
 export function shouldUseHostLocalStore(body: string): boolean {
@@ -92,7 +106,7 @@ export async function extractPersistenceCandidates(args: {
 
   if (args.llmExtractor && exchangeText.length > 0) {
     try {
-      const result = normalizeSaveExtractionRunnerResult(await args.llmExtractor(buildSaveExtractionPrompt(exchangeText)));
+      const result = normalizeSaveExtractionRunnerResult(await args.llmExtractor(buildSaveExtractionPrompt(sanitizeExchangeTextForSaveExtractionModel(exchangeText))));
       const candidates = parseLlmCandidates(result.text);
       return {
         candidates,
@@ -137,7 +151,7 @@ export async function runSaveExtractionWithModelRouter(args: {
           messages: [
             {
               role: "user",
-              content: buildSaveExtractionPrompt(args.exchangeText),
+              content: buildSaveExtractionPrompt(sanitizeExchangeTextForSaveExtractionModel(args.exchangeText)),
               timestamp: args.now?.() ?? Date.now(),
             },
           ],
@@ -164,6 +178,30 @@ export async function runSaveExtractionWithModelRouter(args: {
   };
 }
 
+export async function runMergeDecisionWithModelRouter(args: {
+  prompt: string;
+  configuredChain: string[];
+  sessionModelRef?: string;
+  modelRegistry: PersistenceModelRegistry;
+  signal?: AbortSignal;
+  now?: () => number;
+}): Promise<MergeDecisionRunnerResult> {
+  return completeTextWithFallback({
+    action: "mergeDecision",
+    configuredChain: args.configuredChain,
+    sessionModelRef: args.sessionModelRef,
+    modelRegistry: args.modelRegistry,
+    systemPrompt: [
+      "Resolve a pi-agent-memory persistence conflict.",
+      "Return strict JSON only: {\"action\":\"replace\"|\"merge\"|\"skip\",\"title\"?:string,\"description\"?:string,\"body\"?:string,\"metadata\"?:object}.",
+      "Use replace for a better current candidate, merge for compatible durable facts, and skip for stale/duplicative/unsafe candidates.",
+    ].join("\n"),
+    userPrompt: args.prompt,
+    signal: args.signal,
+    now: args.now,
+  });
+}
+
 export async function persistExchangeMemories(args: {
   backend: MemoryBackend;
   stores: ResolvedStorePaths;
@@ -173,6 +211,7 @@ export async function persistExchangeMemories(args: {
   exchangeText?: string;
   messages?: readonly unknown[];
   llmExtractor?: SaveExtractionRunner;
+  mergeDecisionRunner?: MergeDecisionRunner;
 }): Promise<PersistenceOutcome> {
   const extraction = await extractPersistenceCandidates({
     exchangeText: args.exchangeText,
@@ -185,30 +224,46 @@ export async function persistExchangeMemories(args: {
   let created = 0;
   let updated = 0;
   let skipped = routed.skipped;
+  let mergeDecisionCount = 0;
+  let mergeDecisionUsedModelRef: string | undefined;
+  let mergeDecisionUsedSessionFallback: boolean | undefined;
 
   for (const [storeKey, route] of Object.entries(routed.routes) as Array<[MemoryStoreKey, { storeDir: string; candidates: PersistenceCandidate[] }]>) {
     if (route.candidates.length === 0) continue;
-    const result = await applyPersistenceDecisions({
-      backend: args.backend,
-      storeDir: route.storeDir,
-      archiveStamp: args.archiveStamp,
-      candidates: route.candidates,
-    });
+    let result: StorePersistenceSummary;
+    try {
+      result = await applyPersistenceDecisions({
+        backend: args.backend,
+        storeDir: route.storeDir,
+        archiveStamp: args.archiveStamp,
+        candidates: route.candidates,
+        mergeDecisionRunner: args.mergeDecisionRunner,
+      });
+    } catch (error) {
+      result = { created: 0, updated: 0, skipped: route.candidates.length, warnings: [`store persistence failed: ${error instanceof Error ? error.message : String(error)}`] };
+    }
     perStore[storeKey] = result;
     created += result.created;
     updated += result.updated;
     skipped += result.skipped;
+    mergeDecisionCount += result.mergeDecisionCount ?? 0;
+    mergeDecisionUsedModelRef ??= result.mergeDecisionUsedModelRef;
+    mergeDecisionUsedSessionFallback ??= result.mergeDecisionUsedSessionFallback;
     warnings.push(...(result.warnings ?? []).map((warning) => `${storeKey}/${warning}`));
 
     const mutationCount = result.created + result.updated;
     if (mutationCount > 0) {
-      const metadata = await incrementStoreMutationCount({
-        backend: args.backend,
-        storeDir: route.storeDir,
-        context: storeMetadataContext({ storeKey, hostId: args.hostId, projectId: args.projectId, stores: args.stores }),
-        amount: mutationCount,
-      });
-      warnings.push(...metadata.warnings.map((warning) => `${storeKey}/${warning}`));
+      try {
+        const metadata = await incrementStoreMutationCount({
+          backend: args.backend,
+          storeDir: route.storeDir,
+          context: storeMetadataContext({ storeKey, hostId: args.hostId, projectId: args.projectId, stores: args.stores }),
+          amount: mutationCount,
+        });
+        warnings.push(...metadata.warnings.map((warning) => `${storeKey}/${warning}`));
+      } catch (error) {
+        warnings.push(`${storeKey}/failed to update mutation metadata: ${error instanceof Error ? error.message : String(error)}`);
+      }
     }
   }
 
@@ -222,6 +277,9 @@ export async function persistExchangeMemories(args: {
     perStore,
     usedModelRef: extraction.usedModelRef,
     usedSessionFallback: extraction.usedSessionFallback,
+    mergeDecisionCount,
+    mergeDecisionUsedModelRef,
+    mergeDecisionUsedSessionFallback,
   };
 }
 
@@ -230,10 +288,14 @@ export async function applyPersistenceDecisions(args: {
   storeDir: string;
   archiveStamp: string;
   candidates: PersistenceCandidate[];
+  mergeDecisionRunner?: MergeDecisionRunner;
 }): Promise<StorePersistenceSummary> {
   let created = 0;
   let updated = 0;
   let skipped = 0;
+  let mergeDecisionCount = 0;
+  let mergeDecisionUsedModelRef: string | undefined;
+  let mergeDecisionUsedSessionFallback: boolean | undefined;
   const warnings: string[] = [];
 
   const indexPath = join(args.storeDir, "MEMORY.md");
@@ -243,13 +305,46 @@ export async function applyPersistenceDecisions(args: {
   const byFile = new Map(parsedIndex.entries.map((entry) => [entry.fileName, entry]));
   const byTitle = new Map(parsedIndex.entries.map((entry) => [entry.title, entry]));
 
-  for (const candidate of args.candidates) {
+  for (const originalCandidate of args.candidates) {
+    let candidate = normalizeCandidateMetadata(originalCandidate);
     if (candidate.confidence < 0.8 || looksSecret(candidate.body)) {
       skipped++;
       continue;
     }
 
     assertSafeCandidateFileName(candidate.fileName);
+
+    const memoryPath = join(args.storeDir, candidate.fileName);
+    const existing = await args.backend.readText(memoryPath);
+    const superseded = byTitle.get(candidate.title);
+    const supersededText = superseded && superseded.fileName !== candidate.fileName
+      ? await readOptionalText(args.backend, join(args.storeDir, superseded.fileName))
+      : null;
+
+    if (args.mergeDecisionRunner && (existing !== null || supersededText !== null)) {
+      mergeDecisionCount++;
+      try {
+        const decisionResult = normalizeMergeDecisionRunnerResult(await args.mergeDecisionRunner(buildMergeDecisionPrompt({ candidate, existing, supersededFileName: superseded?.fileName, supersededText })));
+        mergeDecisionUsedModelRef ??= decisionResult.usedModelRef;
+        mergeDecisionUsedSessionFallback ??= decisionResult.usedSessionFallback;
+        const decision = parseMergeDecision(decisionResult.text);
+        if (decision.action === "skip") {
+          skipped++;
+          continue;
+        }
+        if (decision.action === "merge") {
+          candidate = normalizeCandidateMetadata({
+            ...candidate,
+            title: decision.title || candidate.title,
+            description: decision.description || candidate.description,
+            body: decision.body || candidate.body,
+            metadata: { ...candidate.metadata, ...(decision.metadata ?? {}) },
+          });
+        }
+      } catch (error) {
+        warnings.push(`mergeDecision failed; used replace fallback: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
 
     const metadata = { ...candidate.metadata };
     if (!Object.hasOwn(metadata, "portability")) {
@@ -263,7 +358,6 @@ export async function applyPersistenceDecisions(args: {
       body: candidate.body,
     };
 
-    const superseded = byTitle.get(candidate.title);
     if (superseded && superseded.fileName !== candidate.fileName) {
       const archived = await archiveSupersededMemory({
         backend: args.backend,
@@ -275,8 +369,6 @@ export async function applyPersistenceDecisions(args: {
       byFile.delete(superseded.fileName);
     }
 
-    const memoryPath = join(args.storeDir, candidate.fileName);
-    const existing = await args.backend.readText(memoryPath);
     await args.backend.writeText(memoryPath, renderMemoryFile(record));
 
     const indexEntry = {
@@ -296,7 +388,7 @@ export async function applyPersistenceDecisions(args: {
     await args.backend.writeText(indexPath, renderedIndex);
   }
 
-  return { created, updated, skipped, warnings };
+  return { created, updated, skipped, warnings, mergeDecisionCount, mergeDecisionUsedModelRef, mergeDecisionUsedSessionFallback };
 }
 
 function deterministicPersistenceCandidates(exchangeText: string): PersistenceCandidate[] {
@@ -418,7 +510,7 @@ function pushCandidate(
     description: truncate(input.description.trim(), 160),
     body,
     metadata: {
-      type: input.type,
+      type: normalizeMetadataType(input.type),
       scope: input.scope,
       signal: input.signal,
       portability: shouldUseHostLocalStore(body) ? "host-local" : "shared",
@@ -506,6 +598,36 @@ function normalizeSaveExtractionRunnerResult(result: string | SaveExtractionRunn
   return typeof result === "string" ? { text: result } : result;
 }
 
+function normalizeMergeDecisionRunnerResult(result: string | MergeDecisionRunnerResult): MergeDecisionRunnerResult {
+  return typeof result === "string" ? { text: result } : result;
+}
+
+function normalizeCandidateMetadata(candidate: PersistenceCandidate): PersistenceCandidate {
+  const metadata = { ...candidate.metadata };
+  metadata.type = normalizeMetadataType(metadata.type);
+  metadata.scope = metadata.scope === "project" ? "project" : "personal";
+  metadata.portability = metadata.portability === "host-local" || shouldUseHostLocalStore(candidate.body) ? "host-local" : "shared";
+  return { ...candidate, metadata };
+}
+
+function normalizeMetadataType(type: string | undefined): "user" | "feedback" | "project" | "reference" {
+  switch ((type ?? "").trim().toLowerCase()) {
+    case "feedback":
+      return "feedback";
+    case "project":
+    case "decision":
+      return "project";
+    case "reference":
+      return "reference";
+    case "user":
+    case "preference":
+    case "instruction":
+      return "user";
+    default:
+      return "reference";
+  }
+}
+
 function parseLlmCandidates(raw: string): PersistenceCandidate[] {
   const parsed = parseJsonObject(raw);
   const values = Array.isArray(parsed) ? parsed : isRecord(parsed) && Array.isArray(parsed.candidates) ? parsed.candidates : null;
@@ -524,17 +646,17 @@ function normalizeLlmCandidate(value: unknown): PersistenceCandidate | null {
   for (const [key, metadataValue] of Object.entries(metadataInput)) {
     if (typeof metadataValue === "string" && metadataValue.trim()) metadata[key] = metadataValue.trim();
   }
-  metadata.type ||= "reference";
+  metadata.type = normalizeMetadataType(metadata.type);
   metadata.scope = metadata.scope === "project" ? "project" : "personal";
   metadata.portability = metadata.portability === "host-local" || shouldUseHostLocalStore(body) ? "host-local" : "shared";
-  return {
+  return normalizeCandidateMetadata({
     fileName: safeMemoryFileName(stringValue(value.fileName) || title),
     title,
     description,
     body,
     metadata,
     confidence: typeof value.confidence === "number" ? Math.max(0, Math.min(1, value.confidence)) : 0.85,
-  };
+  });
 }
 
 function parseJsonObject(raw: string): unknown {
@@ -556,6 +678,80 @@ function buildSaveExtractionPrompt(exchangeText: string): string {
     "</exchange>",
     "Extract only durable memory candidates. Return JSON only.",
   ].join("\n");
+}
+
+export function sanitizeExchangeTextForSaveExtractionModel(exchangeText: string): string {
+  const lines: string[] = [];
+  const secretRedactedExchange = redactSecrets(exchangeText);
+  let redactingRole: string | null = null;
+  let emittedRedaction = false;
+  for (const line of secretRedactedExchange.split(/\r?\n/)) {
+    const prefixed = rolePrefixedLine(line);
+    if (prefixed) {
+      redactingRole = prefixed.role === "tool" || prefixed.role === "function" ? prefixed.role : null;
+      emittedRedaction = false;
+      if (redactingRole) {
+        lines.push(`${redactingRole}: [redacted ${redactingRole} output]`);
+        emittedRedaction = true;
+      } else {
+        lines.push(`${prefixed.role}: ${redactSecrets(prefixed.text)}`);
+      }
+      continue;
+    }
+    if (redactingRole) {
+      if (!emittedRedaction) lines.push(`${redactingRole}: [redacted ${redactingRole} output]`);
+      emittedRedaction = true;
+      continue;
+    }
+    lines.push(redactSecrets(line));
+  }
+  return lines.join("\n").trim();
+}
+
+function buildMergeDecisionPrompt(args: { candidate: PersistenceCandidate; existing: string | null; supersededFileName?: string; supersededText: string | null }): string {
+  return [
+    "A new memory candidate conflicts with an existing memory.",
+    "Candidate:",
+    JSON.stringify({ title: args.candidate.title, fileName: args.candidate.fileName, description: args.candidate.description, body: args.candidate.body, metadata: args.candidate.metadata }, null, 2),
+    "Existing same-file memory:",
+    args.existing ?? "(none)",
+    "Existing same-title memory:",
+    args.supersededText ? `${args.supersededFileName ?? "(unknown)"}\n${args.supersededText}` : "(none)",
+    "Decide whether to replace, merge, or skip.",
+  ].join("\n\n");
+}
+
+function parseMergeDecision(raw: string): { action: "replace" | "merge" | "skip"; title?: string; description?: string; body?: string; metadata?: Record<string, string> } {
+  const parsed = parseJsonObject(raw);
+  if (!isRecord(parsed)) throw new Error("mergeDecision did not return an object");
+  const action = parsed.action === "skip" || parsed.action === "merge" || parsed.action === "replace" ? parsed.action : "replace";
+  const metadata: Record<string, string> = {};
+  if (isRecord(parsed.metadata)) {
+    for (const [key, value] of Object.entries(parsed.metadata)) if (typeof value === "string" && value.trim()) metadata[key] = value.trim();
+  }
+  if (metadata.type) metadata.type = normalizeMetadataType(metadata.type);
+  return {
+    action,
+    title: stringValue(parsed.title).trim() || undefined,
+    description: stringValue(parsed.description).trim() || undefined,
+    body: stringValue(parsed.body).trim() || undefined,
+    metadata: Object.keys(metadata).length ? metadata : undefined,
+  };
+}
+
+async function readOptionalText(backend: MemoryBackend, path: string): Promise<string | null> {
+  try {
+    return await backend.readText(path);
+  } catch {
+    return null;
+  }
+}
+
+function redactSecrets(text: string): string {
+  return text
+    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, "[REDACTED_SECRET]")
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, "[REDACTED_SECRET]")
+    .replace(/\b(api[_-]?key|token|secret|password)\b\s*[:=]\s*\S+/gi, "$1=[REDACTED_SECRET]");
 }
 
 function userAuthoredTextFromMessages(messages: readonly unknown[]): string {
