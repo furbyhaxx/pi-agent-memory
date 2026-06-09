@@ -404,7 +404,7 @@ function firstResult(resultByStore: Map<MemoryStoreKey, ActiveStoreMaintenanceRe
 }
 
 function dreamCreateMetadata(create: DreamPlan["creates"][number]): Record<string, string> {
-  const metadata = { ...create.metadata };
+  const metadata: Record<string, string> = { ...create.metadata, title: create.title };
   if (!Object.hasOwn(metadata, "portability") && shouldUseHostLocalStore([create.title, create.description, create.body].join("\n"))) {
     metadata.portability = "host-local";
   }

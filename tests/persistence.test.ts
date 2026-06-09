@@ -158,6 +158,7 @@ assert.equal(result.created, 3);
 assert.equal(result.skipped, 5);
 const memoryBody = await backend.readText(join(storeDir, "prefer-short-commit-messages.md"));
 assert.equal(memoryBody?.includes("Keep commit messages short and concrete."), true);
+assert.equal(parseMemoryFile(memoryBody ?? "").metadata.title, "Short commits");
 assert.equal(await backend.readText(join(storeDir, "low-confidence.md")), null);
 const localMemory = await backend.readText(join(storeDir, "local-api.md"));
 assert.equal(localMemory === null, false);
@@ -192,7 +193,31 @@ const updateResult = await applyPersistenceDecisions({
   ],
 });
 assert.equal(updateResult.created, 0);
-assert.equal(updateResult.updated, 1);
+assert.equal(updateResult.updated, 0);
+assert.equal(updateResult.skipped, 1);
+assert.equal(updateResult.warnings?.some((warning) => warning.includes("same-file existing memory") && warning.includes("requires mergeDecision")), true);
+assert.equal(await backend.readText(join(storeDir, "empty-update.md")), "");
+
+await backend.writeText(join(storeDir, "same-file-conflict.md"), "existing body must remain\n");
+const sameFileConflictResult = await applyPersistenceDecisions({
+  backend,
+  storeDir,
+  archiveStamp: "2026-06-09T12-01-30Z",
+  candidates: [
+    {
+      fileName: "same-file-conflict.md",
+      title: "Same file conflict",
+      description: "new hook",
+      body: "New body must not overwrite without mergeDecision.",
+      metadata: { type: "reference", scope: "personal", portability: "shared" },
+      confidence: 0.95,
+    },
+  ],
+});
+assert.equal(sameFileConflictResult.updated, 0);
+assert.equal(sameFileConflictResult.skipped, 1);
+assert.equal(sameFileConflictResult.warnings?.some((warning) => warning.includes("same-file existing memory") && warning.includes("requires mergeDecision")), true);
+assert.equal(await backend.readText(join(storeDir, "same-file-conflict.md")), "existing body must remain\n");
 
 await backend.writeText(join(storeDir, "old-topic.md"), "old topic body\n");
 await backend.writeText(join(storeDir, "MEMORY.md"), "- [Renamed topic](old-topic.md) — old hook\n");
@@ -215,12 +240,14 @@ const supersessionResult = await applyPersistenceDecisions({
     },
   ],
 });
-assert.equal(supersessionResult.created, 1);
-assert.equal(await backend.readText(join(storeDir, "old-topic.md")), null);
-assert.equal((await backend.listMarkdownFiles(join(storeDir, ".archive"))).includes("old-topic__2026-06-09T12-02-00Z.md"), true);
+assert.equal(supersessionResult.created, 0);
+assert.equal(supersessionResult.skipped, 1);
+assert.equal(supersessionResult.warnings?.some((warning) => warning.includes("same-title MEMORY.md entry old-topic.md") && warning.includes("requires mergeDecision")), true);
+assert.equal(await backend.readText(join(storeDir, "old-topic.md")), "old topic body\n");
+assert.equal(await backend.readText(join(storeDir, "new-topic.md")), null);
 const supersededIndex = await backend.readText(join(storeDir, "MEMORY.md"));
-assert.equal(supersededIndex?.includes("new-topic.md"), true);
-assert.equal(supersededIndex?.includes("old-topic.md"), false);
+assert.equal(supersededIndex?.includes("new-topic.md"), false);
+assert.equal(supersededIndex?.includes("old-topic.md"), true);
 
 await backend.writeText(join(storeDir, "MEMORY.md"), "- [Stale topic](missing-topic.md) — stale hook\n");
 const staleSupersessionResult = await applyPersistenceDecisions({
@@ -242,11 +269,12 @@ const staleSupersessionResult = await applyPersistenceDecisions({
     },
   ],
 });
-assert.equal(staleSupersessionResult.created, 1);
-assert.match(staleSupersessionResult.warnings?.[0] ?? "", /missing-topic\.md: superseded memory file is missing/);
+assert.equal(staleSupersessionResult.created, 0);
+assert.equal(staleSupersessionResult.skipped, 1);
+assert.equal(staleSupersessionResult.warnings?.some((warning) => warning.includes("same-title MEMORY.md entry missing-topic.md") && warning.includes("requires mergeDecision")), true);
 const staleSupersededIndex = await backend.readText(join(storeDir, "MEMORY.md"));
-assert.equal(staleSupersededIndex?.includes("replacement-topic.md"), true);
-assert.equal(staleSupersededIndex?.includes("missing-topic.md"), false);
+assert.equal(staleSupersededIndex?.includes("replacement-topic.md"), false);
+assert.equal(staleSupersededIndex?.includes("missing-topic.md"), true);
 
 await backend.writeText(join(storeDir, "retitled-source.md"), `---\nname: retitled-source\ndescription: Original hook\nmetadata: {}\n---\nOriginal source body.\n`);
 await backend.writeText(join(storeDir, "MEMORY.md"), "- [Original title](retitled-source.md) — Original hook\n");
@@ -281,13 +309,16 @@ const retitleBatchResult = await applyPersistenceDecisions({
     },
   ],
 });
-assert.equal(retitleBatchResult.updated, 1);
-assert.equal(retitleBatchResult.created, 1);
+assert.equal(retitleBatchResult.updated, 0);
+assert.equal(retitleBatchResult.created, 0);
+assert.equal(retitleBatchResult.skipped, 2);
+assert.equal(retitleBatchResult.warnings?.some((warning) => warning.includes("retitled-source.md") && warning.includes("same-file existing memory")), true);
+assert.equal(retitleBatchResult.warnings?.some((warning) => warning.includes("new-original-title.md") && warning.includes("same-title MEMORY.md entry retitled-source.md")), true);
 assert.notEqual(await backend.readText(join(storeDir, "retitled-source.md")), null);
-assert.equal(await backend.readText(join(storeDir, "new-original-title.md")) !== null, true);
+assert.equal(await backend.readText(join(storeDir, "new-original-title.md")), null);
 const retitledBatchIndex = await backend.readText(join(storeDir, "MEMORY.md"));
-assert.equal(retitledBatchIndex?.includes("[Updated title](retitled-source.md)"), true);
-assert.equal(retitledBatchIndex?.includes("[Original title](new-original-title.md)"), true);
+assert.equal(retitledBatchIndex?.includes("[Updated title](retitled-source.md)"), false);
+assert.equal(retitledBatchIndex?.includes("[Original title](retitled-source.md)"), true);
 
 await backend.writeText(join(storeDir, "MEMORY.md"), [
   "not a memory index line",
@@ -419,7 +450,7 @@ const supersessionWriteFailureResult = await applyPersistenceDecisions({
 });
 assert.equal(supersessionWriteFailureResult.created, 0);
 assert.equal(supersessionWriteFailureResult.skipped, 1);
-assert.equal(supersessionWriteFailureResult.warnings?.some((warning) => warning.includes("new.md: failed to write memory")), true);
+assert.equal(supersessionWriteFailureResult.warnings?.some((warning) => warning.includes("same-title MEMORY.md entry old.md") && warning.includes("requires mergeDecision")), true);
 assert.equal(supersessionWriteFailureArchiveAttempts, 0);
 assert.equal(await backend.readText(join(supersessionWriteFailureStore, "old.md")) !== null, true);
 assert.equal(await backend.readText(join(supersessionWriteFailureStore, "new.md")), null);
@@ -449,14 +480,14 @@ const archiveDegradeResult = await applyPersistenceDecisions({
     },
   ],
 });
-assert.equal(archiveDegradeResult.created, 1);
-assert.equal(archiveDegradeResult.skipped, 0);
-assert.equal(archiveDegradeResult.warnings?.some((warning) => warning.includes("old.md: failed to archive superseded memory after writing new.md")), true);
+assert.equal(archiveDegradeResult.created, 0);
+assert.equal(archiveDegradeResult.skipped, 1);
+assert.equal(archiveDegradeResult.warnings?.some((warning) => warning.includes("same-title MEMORY.md entry old.md") && warning.includes("requires mergeDecision")), true);
 assert.equal(await backend.readText(join(archiveDegradeStore, "old.md")) !== null, true);
-assert.equal(await backend.readText(join(archiveDegradeStore, "new.md")) !== null, true);
+assert.equal(await backend.readText(join(archiveDegradeStore, "new.md")), null);
 const archiveDegradeIndex = await backend.readText(join(archiveDegradeStore, "MEMORY.md"));
 assert.equal(archiveDegradeIndex?.includes("old.md"), true);
-assert.equal(archiveDegradeIndex?.includes("new.md"), true);
+assert.equal(archiveDegradeIndex?.includes("new.md"), false);
 
 const staleLockStore = join(root, "stale-lock");
 const staleLockDir = join(staleLockStore, ".pi-agent-memory.lock");

@@ -1,4 +1,4 @@
-import { link, mkdir, readFile, readdir, unlink, writeFile } from "node:fs/promises";
+import { constants, copyFile, link, mkdir, readFile, readdir, unlink, writeFile } from "node:fs/promises";
 import { dirname, join, posix, win32 } from "node:path";
 
 export interface MemoryBackend {
@@ -22,22 +22,52 @@ function assertSafeArchiveFileName(fileName: string): void {
   assertSafeArchivePathComponent("fileName", fileName);
 }
 
-async function linkUniqueArchiveTarget(sourcePath: string, archiveDir: string, archiveName: string): Promise<string> {
+interface ArchiveFileOps {
+  link(sourcePath: string, targetPath: string): Promise<void>;
+  copyFile(sourcePath: string, targetPath: string, mode?: number): Promise<void>;
+  unlink(path: string): Promise<void>;
+}
+
+export interface FsMemoryBackendOptions {
+  archiveOps?: Partial<ArchiveFileOps>;
+}
+
+const DEFAULT_ARCHIVE_FILE_OPS: ArchiveFileOps = { link, copyFile, unlink };
+
+function errorCode(error: unknown): string | undefined {
+  return error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : undefined;
+}
+
+function isHardLinkUnsupportedError(error: unknown): boolean {
+  return ["EACCES", "EINVAL", "EMLINK", "ENOSYS", "ENOTSUP", "EOPNOTSUPP", "EPERM", "EXDEV"].includes(errorCode(error) ?? "");
+}
+
+async function createUniqueArchiveTarget(archiveDir: string, archiveName: string, writeTarget: (targetPath: string) => Promise<void>): Promise<string> {
   const extension = ".md";
   const stem = archiveName.endsWith(extension) ? archiveName.slice(0, -extension.length) : archiveName;
   for (let collisionIndex = 0; ; collisionIndex++) {
     const candidate = collisionIndex === 0 ? archiveName : `${stem}__${collisionIndex}${extension}`;
     try {
-      await link(sourcePath, join(archiveDir, candidate));
+      await writeTarget(join(archiveDir, candidate));
       return candidate;
     } catch (error) {
-      if (error instanceof Error && "code" in error && error.code === "EEXIST") continue;
+      if (errorCode(error) === "EEXIST") continue;
       throw error;
     }
   }
 }
 
-export function createFsMemoryBackend(): MemoryBackend {
+async function linkOrCopyUniqueArchiveTarget(sourcePath: string, archiveDir: string, archiveName: string, ops: ArchiveFileOps): Promise<string> {
+  try {
+    return await createUniqueArchiveTarget(archiveDir, archiveName, (targetPath) => ops.link(sourcePath, targetPath));
+  } catch (error) {
+    if (!isHardLinkUnsupportedError(error)) throw error;
+    return createUniqueArchiveTarget(archiveDir, archiveName, (targetPath) => ops.copyFile(sourcePath, targetPath, constants.COPYFILE_EXCL));
+  }
+}
+
+export function createFsMemoryBackend(options: FsMemoryBackendOptions = {}): MemoryBackend {
+  const archiveOps: ArchiveFileOps = { ...DEFAULT_ARCHIVE_FILE_OPS, ...(options.archiveOps ?? {}) };
   return {
     async readText(path) {
       try {
@@ -69,8 +99,8 @@ export function createFsMemoryBackend(): MemoryBackend {
       const archiveDir = join(storeDir, ".archive");
       await mkdir(archiveDir, { recursive: true });
       const sourcePath = join(storeDir, fileName);
-      await linkUniqueArchiveTarget(sourcePath, archiveDir, `${fileName.replace(/\.md$/, "")}__${archiveStamp}.md`);
-      await unlink(sourcePath);
+      await linkOrCopyUniqueArchiveTarget(sourcePath, archiveDir, `${fileName.replace(/\.md$/, "")}__${archiveStamp}.md`, archiveOps);
+      await archiveOps.unlink(sourcePath);
     },
   };
 }

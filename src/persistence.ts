@@ -373,6 +373,13 @@ async function applyPersistenceDecisionsUnlocked(args: {
         ? await readOptionalText(args.backend, join(args.storeDir, superseded.fileName))
         : null;
 
+      const titleConflict = superseded && superseded.fileName !== candidate.fileName ? superseded : undefined;
+      if (!args.mergeDecisionRunner && (existing !== null || titleConflict)) {
+        warnings.push(deterministicConflictWarning({ candidate, existing, titleConflict }));
+        skipped++;
+        continue;
+      }
+
       if (args.mergeDecisionRunner && (existing !== null || supersededText !== null)) {
         mergeDecisionCount++;
         try {
@@ -402,7 +409,7 @@ async function applyPersistenceDecisionsUnlocked(args: {
         }
       }
 
-      const metadata = { ...candidate.metadata };
+      const metadata: Record<string, string> = { ...candidate.metadata, title: candidate.title };
       if (!Object.hasOwn(metadata, "portability")) {
         metadata.portability = shouldUseHostLocalCandidate(candidate) ? "host-local" : "shared";
       }
@@ -656,6 +663,14 @@ function storeMetadataContext(args: {
     projectId: args.projectId,
     sharedPortable: args.stores.sharedPortable,
   };
+}
+
+function deterministicConflictWarning(args: { candidate: PersistenceCandidate; existing: string | null; titleConflict?: { fileName: string } }): string {
+  const conflicts = [
+    ...(args.existing !== null ? ["same-file existing memory"] : []),
+    ...(args.titleConflict ? [`same-title MEMORY.md entry ${args.titleConflict.fileName}`] : []),
+  ];
+  return `${args.candidate.fileName}: skipped candidate because ${conflicts.join(" and ")} requires mergeDecision to avoid overwriting or archiving existing memory`;
 }
 
 function deleteTitleMappingForFile<T extends { fileName: string }>(byTitle: Map<string, T>, title: string, fileName: string): void {

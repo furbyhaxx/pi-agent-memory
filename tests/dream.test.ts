@@ -131,7 +131,7 @@ const modelDream = await runDreamMaintenance({
     prompts.push(prompt);
     return {
       text: JSON.stringify({
-        creates: [{ fileName: "new.md", title: "New memory", description: "New memory", body: "New body.", metadata: { scope: "personal", type: "instruction" } }],
+        creates: [{ fileName: "new.md", title: "Explicit dream title", description: "Dream hook text", body: "New body.", metadata: { scope: "personal", type: "instruction" } }],
         archives: [{ storeKey: "personalShared", fileName: "old.md" }],
       }),
       usedModelRef: "test/model",
@@ -154,7 +154,10 @@ assert.equal(await backend.readText(join(modelStore, "old.md")), null);
 const modelDreamCreated = parseMemoryFile((await backend.readText(join(modelStore, "new.md"))) ?? "");
 assert.equal(modelDreamCreated.body.includes("New body."), true);
 assert.equal(modelDreamCreated.metadata.type, "user");
-assert.equal((await backend.readText(join(modelStore, "MEMORY.md")))?.includes("new.md"), true);
+assert.equal(modelDreamCreated.metadata.title, "Explicit dream title");
+const modelDreamIndex = await backend.readText(join(modelStore, "MEMORY.md"));
+assert.equal(modelDreamIndex?.includes("[Explicit dream title](new.md)"), true);
+assert.equal(modelDreamIndex?.includes("Dream hook text"), true);
 
 const archiveOnlyRoot = join(root, "archive-only");
 const archiveOnlyStores: ResolvedStorePaths = {

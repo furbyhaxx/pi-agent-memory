@@ -21,6 +21,16 @@ assert.equal(reindexed.warnings.length, 0);
 assert.equal(indexBody?.includes("prefer-short-commit-messages.md"), true);
 assert.equal(indexBody?.includes("local-api-port.md"), true);
 
+const titlePreservationStore = join(root, "title-preservation", "personal");
+await backend.writeText(join(titlePreservationStore, "metadata-title.md"), `---\nname: metadata-title\ndescription: Hook text, not title\nmetadata:\n  title: Explicit persisted title\n---\nBody.\n`);
+await backend.writeText(join(titlePreservationStore, "index-title.md"), `---\nname: index-title\ndescription: Description fallback should not replace manual title\nmetadata: {}\n---\nBody.\n`);
+await backend.writeText(join(titlePreservationStore, "MEMORY.md"), "- [Manual index title](index-title.md) — existing hook\n");
+await reindexStore({ backend, storeDir: titlePreservationStore });
+const titlePreservedIndex = await backend.readText(join(titlePreservationStore, "MEMORY.md"));
+assert.equal(titlePreservedIndex?.includes("[Explicit persisted title](metadata-title.md)"), true);
+assert.equal(titlePreservedIndex?.includes("[Manual index title](index-title.md)"), true);
+assert.equal(titlePreservedIndex?.includes("Description fallback should not replace manual title"), true);
+
 const activeStores: ResolvedStorePaths = {
   personalShared: join(root, "active", "shared", "personal"),
   personalLocal: join(root, "active", "hosts", "host-a", "personal"),

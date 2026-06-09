@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import type { MemoryBackend } from "./backend.ts";
-import { isSafeMemoryFileName, parseMemoryFile, renderMemoryIndex, type MemoryIndexEntry } from "./memory-files.ts";
+import { isSafeMemoryFileName, parseMemoryFile, parseMemoryIndexWithWarnings, renderMemoryIndex, type MemoryIndexEntry } from "./memory-files.ts";
 import type { MemoryStoreKey } from "./engine.ts";
 import { listActiveStores, type ResolvedStorePaths } from "./stores.ts";
 import { touchStoreMaintenance } from "./store-metadata.ts";
@@ -36,11 +36,12 @@ export async function reindexStore(args: { backend: MemoryBackend; storeDir: str
 }
 
 async function reindexStoreUnlocked(args: { backend: MemoryBackend; storeDir: string }): Promise<ReindexStoreResult> {
+  const warnings: string[] = [];
+  const existingTitleByFile = await existingIndexTitlesByFile(args.backend, args.storeDir, warnings);
   const files = (await args.backend.listMarkdownFiles(args.storeDir))
     .filter((file) => file.endsWith(".md") && file !== "MEMORY.md" && isSafeMemoryFileName(file))
     .sort();
   const entries: MemoryIndexEntry[] = [];
-  const warnings: string[] = [];
   for (const file of files) {
     let contents: string | null;
     try {
@@ -52,7 +53,7 @@ async function reindexStoreUnlocked(args: { backend: MemoryBackend; storeDir: st
     if (!contents) continue;
     try {
       const record = parseMemoryFile(contents);
-      const title = memoryTitle(record, file);
+      const title = memoryTitle(record, file, existingTitleByFile.get(file));
       entries.push({ title, fileName: file, hook: record.description || title });
     } catch (error) {
       warnings.push(`${file}: failed to parse memory file: ${error instanceof Error ? error.message : String(error)}`);
@@ -288,8 +289,27 @@ function parseStalenessResult(raw: string): { archive: boolean; reason?: string 
   };
 }
 
-function memoryTitle(record: { name: string; description: string }, fileName: string): string {
-  return record.description || record.name || fileName;
+async function existingIndexTitlesByFile(backend: MemoryBackend, storeDir: string, warnings: string[]): Promise<Map<string, string>> {
+  const titles = new Map<string, string>();
+  try {
+    const existingIndex = await backend.readText(join(storeDir, "MEMORY.md"));
+    if (!existingIndex) return titles;
+    for (const entry of parseMemoryIndexWithWarnings(existingIndex).entries) {
+      titles.set(entry.fileName, entry.title);
+    }
+  } catch (error) {
+    warnings.push(`MEMORY.md: failed to read existing index for title preservation: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  return titles;
+}
+
+function memoryTitle(record: { name: string; description: string; metadata?: Record<string, string> }, fileName: string, existingIndexTitle?: string): string {
+  return nonEmpty(record.metadata?.title) || nonEmpty(existingIndexTitle) || record.description || record.name || fileName;
+}
+
+function nonEmpty(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
 }
 
 function normalizeTitle(title: string): string {
