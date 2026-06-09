@@ -110,58 +110,62 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
   });
 
   pi.on("session_start", async (_event, ctx) => {
-    const agentDir = getAgentDir();
-    const cwd = normalizeCwd(ctx.cwd);
-    const projectTrusted = resolveEffectiveProjectTrust({ agentDir, cwd });
-    const configResult = loadMemoryConfig(cwd, agentDir, { projectTrusted });
-    const hostId = resolveHostId({ configuredHostId: configResult.config.memory.hostId, hostname: hostname() });
-    const normalizedRemote = resolveGitOrigin(cwd);
-    const projectFingerprint = resolveProjectFingerprint({ normalizedRemote, cwd });
-    const projectId = resolveStableProjectId({
-      registryPath: join(agentDir, "pi-agent-memory", "registry", "projects.json"),
-      fingerprint: projectFingerprint,
-      suggestedId: suggestProjectId(projectFingerprint, cwd),
-    });
-    const stores = resolveStorePaths({
-      agentDir,
-      sharedRoot: configResult.config.memory.sharedRoot,
-      hostId,
-      projectId,
-      enableProjectStore: engine.shouldUseProjectMemory({ trustedProject: projectTrusted, projectId }),
-    });
-    const storeMetadata = await incrementActiveStoreSessionCounts({
-      backend,
-      stores,
-      hostId,
-      projectId,
-    });
-    const loadedIndex = await loadRecallIndexFromStores(stores, backend);
-    const recallWarnings = [...storeMetadata.warnings, ...loadedIndex.warnings];
-    engine.noteRuntimeState({
-      cwd,
-      hostId,
-      projectFingerprint,
-      projectId,
-      projectTrusted,
-      sharedPortable: stores.sharedPortable,
-      configSources: configResult.sources,
-      configWarnings: configResult.warnings,
-      activeStorePaths: toActiveStorePaths(stores),
-      indexedRecallEntryCounts: loadedIndex.counts,
-      recallWarnings: loadedIndex.warnings,
-      recall: configResult.config.memory.recall,
-      dream: configResult.config.memory.dream,
-      modelChains: configResult.config.memory.modelChains,
-      modelUsage: {},
-      lastDreamAt: latestMetadataTimestamp(storeMetadata.metadata, "lastDreamAt") ?? undefined,
-    });
-    engine.updateRecallIndexEntries(loadedIndex.entries, loadedIndex.counts, recallWarnings);
-    engine.updateLoadedRecallEntries([]);
-    currentRuntime = { config: configResult.config, stores, hostId, projectId, recallIndexEntries: loadedIndex.entries, recallWarnings };
-    if (isDreamDue({ metadata: storeMetadata.metadata, config: configResult.config, nowMs: engine.getNow() })) {
-      const result = await executeDreamPass({ currentRuntime, backend, engine, ctx, transcriptDir: join(agentDir, "sessions") });
-      currentRuntime = await refreshRecallRuntime({ currentRuntime, backend, engine });
-      if (ctx.hasUI) ctx.ui.setStatus("pi-agent-memory", `dream completed: ${result.source}`);
+    try {
+      const agentDir = getAgentDir();
+      const cwd = normalizeCwd(ctx.cwd);
+      const projectTrusted = resolveEffectiveProjectTrust({ agentDir, cwd });
+      const configResult = loadMemoryConfig(cwd, agentDir, { projectTrusted });
+      const hostId = resolveHostId({ configuredHostId: configResult.config.memory.hostId, hostname: hostname() });
+      const normalizedRemote = resolveGitOrigin(cwd);
+      const projectFingerprint = resolveProjectFingerprint({ normalizedRemote, cwd });
+      const projectId = resolveStableProjectId({
+        registryPath: join(agentDir, "pi-agent-memory", "registry", "projects.json"),
+        fingerprint: projectFingerprint,
+        suggestedId: suggestProjectId(projectFingerprint, cwd),
+      });
+      const stores = resolveStorePaths({
+        agentDir,
+        sharedRoot: configResult.config.memory.sharedRoot,
+        hostId,
+        projectId,
+        enableProjectStore: engine.shouldUseProjectMemory({ trustedProject: projectTrusted, projectId }),
+      });
+      const storeMetadata = await incrementActiveStoreSessionCounts({
+        backend,
+        stores,
+        hostId,
+        projectId,
+      });
+      const loadedIndex = await loadRecallIndexFromStores(stores, backend);
+      const recallWarnings = [...storeMetadata.warnings, ...loadedIndex.warnings];
+      engine.noteRuntimeState({
+        cwd,
+        hostId,
+        projectFingerprint,
+        projectId,
+        projectTrusted,
+        sharedPortable: stores.sharedPortable,
+        configSources: configResult.sources,
+        configWarnings: configResult.warnings,
+        activeStorePaths: toActiveStorePaths(stores),
+        indexedRecallEntryCounts: loadedIndex.counts,
+        recallWarnings: loadedIndex.warnings,
+        recall: configResult.config.memory.recall,
+        dream: configResult.config.memory.dream,
+        modelChains: configResult.config.memory.modelChains,
+        modelUsage: {},
+        lastDreamAt: latestMetadataTimestamp(storeMetadata.metadata, "lastDreamAt") ?? undefined,
+      });
+      engine.updateRecallIndexEntries(loadedIndex.entries, loadedIndex.counts, recallWarnings);
+      engine.updateLoadedRecallEntries([]);
+      currentRuntime = { config: configResult.config, stores, hostId, projectId, recallIndexEntries: loadedIndex.entries, recallWarnings };
+      if (isDreamDue({ metadata: storeMetadata.metadata, config: configResult.config, nowMs: engine.getNow() })) {
+        const result = await executeDreamPass({ currentRuntime, backend, engine, ctx, transcriptDir: join(agentDir, "sessions") });
+        currentRuntime = await refreshRecallRuntime({ currentRuntime, backend, engine });
+        if (ctx.hasUI) ctx.ui.setStatus("pi-agent-memory", `dream completed: ${result.source}`);
+      }
+    } catch (error) {
+      reportHookError(ctx, "session_start", error);
     }
   });
 
@@ -185,40 +189,46 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
   });
 
   pi.on("agent_end", async (event, ctx) => {
-    if (!currentRuntime) return undefined;
-    const saveExtractionChain = currentRuntime.config.memory.modelChains.saveExtraction;
-    const llmExtractor = saveExtractionChain.length > 0
-      ? async () => runSaveExtractionWithModelRouter({
-        exchangeText: exchangeTextFromMessages(event.messages),
-        configuredChain: saveExtractionChain,
-        sessionModelRef: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined,
-        modelRegistry: ctx.modelRegistry,
-        signal: ctx.signal,
-        now: () => engine.getNow(),
-      })
-      : undefined;
-    const outcome = await persistExchangeMemories({
-      backend,
-      stores: currentRuntime.stores,
-      hostId: currentRuntime.hostId,
-      projectId: currentRuntime.projectId,
-      archiveStamp: archiveStampFromTime(engine.getNow()),
-      messages: event.messages,
-      llmExtractor,
-    });
-    engine.notePersistenceOutcome(outcome);
-    noteModelUsageFromOutcome(engine, "saveExtraction", saveExtractionChain, outcome);
-    currentRuntime = await refreshRecallRuntime({ currentRuntime, backend, engine });
-    const metadata = await readActiveStoreMetadata({ backend, stores: currentRuntime.stores });
-    if (isDreamDue({ metadata: metadata.metadata, config: currentRuntime.config, nowMs: engine.getNow() })) {
-      const dream = await executeDreamPass({ currentRuntime, backend, engine, ctx, transcriptDir: join(getAgentDir(), "sessions") });
+    try {
+      if (!currentRuntime) return undefined;
+      const saveExtractionChain = currentRuntime.config.memory.modelChains.saveExtraction;
+      const sessionModelRef = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
+      const llmExtractor = canRouteModelAction(saveExtractionChain, sessionModelRef, ctx.modelRegistry)
+        ? async () => runSaveExtractionWithModelRouter({
+          exchangeText: exchangeTextFromMessages(event.messages),
+          configuredChain: saveExtractionChain,
+          sessionModelRef,
+          modelRegistry: ctx.modelRegistry,
+          signal: ctx.signal,
+          now: () => engine.getNow(),
+        })
+        : undefined;
+      const outcome = await persistExchangeMemories({
+        backend,
+        stores: currentRuntime.stores,
+        hostId: currentRuntime.hostId,
+        projectId: currentRuntime.projectId,
+        archiveStamp: archiveStampFromTime(engine.getNow()),
+        messages: event.messages,
+        llmExtractor,
+      });
+      engine.notePersistenceOutcome(outcome);
+      noteModelUsageFromOutcome(engine, "saveExtraction", saveExtractionChain, outcome);
       currentRuntime = await refreshRecallRuntime({ currentRuntime, backend, engine });
-      if (ctx.hasUI) ctx.ui.setStatus("pi-agent-memory", `dream completed: ${dream.source}`);
+      const metadata = await readActiveStoreMetadata({ backend, stores: currentRuntime.stores });
+      if (isDreamDue({ metadata: metadata.metadata, config: currentRuntime.config, nowMs: engine.getNow() })) {
+        const dream = await executeDreamPass({ currentRuntime, backend, engine, ctx, transcriptDir: join(getAgentDir(), "sessions") });
+        currentRuntime = await refreshRecallRuntime({ currentRuntime, backend, engine });
+        if (ctx.hasUI) ctx.ui.setStatus("pi-agent-memory", `dream completed: ${dream.source}`);
+      }
+      if (ctx.hasUI && outcome.created + outcome.updated > 0) {
+        ctx.ui.setStatus("pi-agent-memory", `memory saved: ${outcome.created} created, ${outcome.updated} updated`);
+      }
+      return undefined;
+    } catch (error) {
+      reportHookError(ctx, "agent_end", error);
+      return undefined;
     }
-    if (ctx.hasUI && outcome.created + outcome.updated > 0) {
-      ctx.ui.setStatus("pi-agent-memory", `memory saved: ${outcome.created} created, ${outcome.updated} updated`);
-    }
-    return undefined;
   });
 }
 
@@ -310,13 +320,28 @@ async function incrementActiveStoreSessionCounts(args: {
 function latestMetadataTimestamp(metadata: StoreMetadata[], key: "lastDreamAt" | "lastMaintenanceAt"): string | null {
   return metadata
     .map((entry) => entry[key])
-    .filter((value): value is string => Boolean(value))
+    .filter((value): value is string => typeof value === "string" && Number.isFinite(Date.parse(value)))
     .sort()
     .at(-1) ?? null;
 }
 
 function archiveStampFromTime(time: number): string {
   return new Date(time).toISOString().replace(/[:.]/g, "-");
+}
+
+export function canRouteModelAction(configuredChain: string[], sessionModelRef: string | undefined, modelRegistry: unknown): boolean {
+  return Boolean(modelRegistry && (configuredChain.length > 0 || sessionModelRef));
+}
+
+function reportHookError(ctx: Pick<ExtensionContext, "hasUI" | "ui">, hook: "session_start" | "agent_end", error: unknown): void {
+  const message = `${hook} failed: ${error instanceof Error ? error.message : String(error)}`;
+  console.warn(`[pi-agent-memory] ${message}`);
+  if (!ctx.hasUI) return;
+  try {
+    ctx.ui.setStatus("pi-agent-memory", message);
+  } catch (statusError) {
+    console.warn(`[pi-agent-memory] failed to report ${hook} error: ${statusError instanceof Error ? statusError.message : String(statusError)}`);
+  }
 }
 
 async function refreshRecallRuntime(args: {
@@ -362,7 +387,7 @@ export async function prepareRecallRuntimeInjection(args: {
   let selected = selection.selected;
   const warnings = [...loadedIndex.warnings];
   const selectionChain = currentRuntime.config.memory.modelChains.recallSelection;
-  const selectionRunner = args.recallSelectionRunner ?? (selectionChain.length > 0 && args.modelRegistry
+  const selectionRunner = args.recallSelectionRunner ?? (canRouteModelAction(selectionChain, args.sessionModelRef, args.modelRegistry)
     ? (candidates: LoadedRecallIndexEntry[]) => runRecallSelectionWithModelRouter({
       userPrompt: args.userPrompt,
       candidates,
@@ -403,7 +428,7 @@ export async function prepareRecallRuntimeInjection(args: {
 
   let reminder = renderRecallReminder(loaded.entries, recall.maxReminderChars).trim();
   const synthesisChain = currentRuntime.config.memory.modelChains.recallSynthesis;
-  const synthesisRunner = args.recallSynthesisRunner ?? (synthesisChain.length > 0 && args.modelRegistry
+  const synthesisRunner = args.recallSynthesisRunner ?? (canRouteModelAction(synthesisChain, args.sessionModelRef, args.modelRegistry)
     ? (selectedEntries: RecallEntry[]) => runRecallSynthesisWithModelRouter({
       userPrompt: args.userPrompt,
       entries: selectedEntries,
@@ -524,7 +549,7 @@ async function executeDreamPass(args: {
     projectId: args.currentRuntime.projectId,
     now: () => args.engine.getNow(),
     transcriptDir: args.transcriptDir,
-    dreamPlanner: dreamChain.length > 0
+    dreamPlanner: canRouteModelAction(dreamChain, args.ctx.model ? `${args.ctx.model.provider}/${args.ctx.model.id}` : undefined, args.ctx.modelRegistry)
       ? (prompt) => runDreamPlanningWithModelRouter({
         prompt,
         configuredChain: dreamChain,
@@ -580,13 +605,19 @@ function isDreamDue(args: { metadata: StoreMetadata[]; config: PiAgentMemoryConf
   const dream = args.config.memory.dream;
   return args.metadata.some((metadata) => shouldRunDream({
     nowMs: args.nowMs,
-    lastDreamAtMs: metadata.lastDreamAt ? Date.parse(metadata.lastDreamAt) : 0,
+    lastDreamAtMs: timestampMsOrZero(metadata.lastDreamAt),
     sessionCountSinceLastDream: metadata.sessionCountSinceLastDream,
     mutationCountSinceLastDream: metadata.mutationCountSinceLastDream,
     minHoursBetweenRuns: dream.minHoursBetweenRuns,
     minSessions: dream.minSessions,
     minMutations: dream.minMutations,
   }));
+}
+
+function timestampMsOrZero(timestamp: string | null | undefined): number {
+  if (!timestamp) return 0;
+  const parsed = Date.parse(timestamp);
+  return Number.isFinite(parsed) ? parsed : 0;
 }
 
 function renderDreamCommandReport(result: DreamMaintenanceResult): string {

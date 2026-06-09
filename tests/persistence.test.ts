@@ -186,6 +186,36 @@ const staleSupersededIndex = await backend.readText(join(storeDir, "MEMORY.md"))
 assert.equal(staleSupersededIndex?.includes("replacement-topic.md"), true);
 assert.equal(staleSupersededIndex?.includes("missing-topic.md"), false);
 
+await backend.writeText(join(storeDir, "MEMORY.md"), [
+  "not a memory index line",
+  "- [Existing topic](existing-topic.md) — existing hook",
+].join("\n"));
+const malformedIndexResult = await applyPersistenceDecisions({
+  backend,
+  storeDir,
+  archiveStamp: "2026-06-09T12-02-45Z",
+  candidates: [
+    {
+      fileName: "new-after-malformed-index.md",
+      title: "New after malformed index",
+      description: "new hook",
+      body: "Persistence should tolerate malformed active MEMORY.md lines.",
+      metadata: {
+        type: "reference",
+        scope: "personal",
+        portability: "shared",
+      },
+      confidence: 0.95,
+    },
+  ],
+});
+assert.equal(malformedIndexResult.created, 1);
+assert.equal(malformedIndexResult.warnings?.some((warning) => warning.includes("Invalid MEMORY.md line format")), true);
+const repairedMalformedIndex = await backend.readText(join(storeDir, "MEMORY.md"));
+assert.equal(repairedMalformedIndex?.includes("new-after-malformed-index.md"), true);
+assert.equal(repairedMalformedIndex?.includes("existing-topic.md"), true);
+assert.equal(repairedMalformedIndex?.includes("not a memory index line"), false);
+
 const extracted = await extractPersistenceCandidates({
   exchangeText: [
     "remember that reviews should mention test results.",

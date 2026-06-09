@@ -59,6 +59,19 @@ assert.equal(
   false,
 );
 
+assert.equal(
+  shouldRunDream({
+    nowMs: Date.parse("2026-06-09T12:00:00Z"),
+    lastDreamAtMs: Number.NaN,
+    sessionCountSinceLastDream: 4,
+    mutationCountSinceLastDream: 15,
+    minHoursBetweenRuns: 24,
+    minSessions: 3,
+    minMutations: 12,
+  }),
+  true,
+);
+
 const root = mkdtempSync(join(tmpdir(), "pi-agent-memory-dream-"));
 const backend = createFsMemoryBackend();
 const stores: ResolvedStorePaths = {
@@ -120,6 +133,48 @@ assert.equal(prompts[0].includes("Store summaries"), true);
 assert.equal(await backend.readText(join(modelStore, "old.md")), null);
 assert.equal((await backend.readText(join(modelStore, "new.md")))?.includes("New body."), true);
 assert.equal((await backend.readText(join(modelStore, "MEMORY.md")))?.includes("new.md"), true);
+
+const unsafePlanStore = join(root, "unsafe-plan", "personal");
+const unsafePlanStores: ResolvedStorePaths = {
+  personalShared: unsafePlanStore,
+  personalLocal: join(root, "unsafe-plan", "local"),
+  sharedPortable: false,
+};
+await backend.writeText(join(unsafePlanStore, "old.md"), `---\nname: old\ndescription: Old memory\nmetadata: {}\n---\nOld body.\n`);
+const unsafePlanDream = await runDreamMaintenance({
+  backend,
+  stores: unsafePlanStores,
+  hostId: "host-a",
+  now: () => Date.parse("2026-06-09T13:30:00.000Z"),
+  dreamPlanner: async () => JSON.stringify({
+    creates: [{ fileName: "../replacement.md", title: "Replacement", description: "Replacement", body: "Replacement body.", metadata: { scope: "personal" } }],
+    archives: ["old.md"],
+  }),
+});
+assert.equal(unsafePlanDream.source, "llm");
+assert.equal(await backend.readText(join(unsafePlanStore, "old.md")) !== null, true);
+assert.equal(unsafePlanDream.warnings.some((warning) => warning.includes("invalid create target")), true);
+
+const failedPlanStore = join(root, "failed-plan", "personal");
+const failedPlanStores: ResolvedStorePaths = {
+  personalShared: failedPlanStore,
+  personalLocal: join(root, "failed-plan", "local"),
+  sharedPortable: false,
+};
+await backend.writeText(join(failedPlanStore, "a.md"), `---\nname: a\ndescription: Duplicate title\nmetadata: {}\n---\nKeep this one.\n`);
+await backend.writeText(join(failedPlanStore, "b.md"), `---\nname: b\ndescription: Duplicate title\nmetadata: {}\n---\nDo not prune after planner failure.\n`);
+const failedPlanDream = await runDreamMaintenance({
+  backend,
+  stores: failedPlanStores,
+  hostId: "host-a",
+  now: () => Date.parse("2026-06-09T13:45:00.000Z"),
+  dreamPlanner: async () => {
+    throw new Error("planner unavailable");
+  },
+});
+assert.equal(failedPlanDream.source, "deterministic-fallback");
+assert.equal(await backend.readText(join(failedPlanStore, "a.md")) !== null, true);
+assert.equal(await backend.readText(join(failedPlanStore, "b.md")) !== null, true);
 
 const fallbackDream = await runDreamMaintenance({
   backend,

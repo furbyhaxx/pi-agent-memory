@@ -4,12 +4,18 @@ import type { MemoryBackend } from "../src/backend.ts";
 import { DEFAULT_MEMORY_CONFIG } from "../src/config.ts";
 import { MemoryEngine } from "../src/engine.ts";
 import {
+  canRouteModelAction,
   loadRecallIndexFromStores,
   loadSelectedRecallEntriesFromStores,
   prepareRecallRuntimeInjection,
   type LoadedRecallIndexEntry,
 } from "../src/index.ts";
 import type { ResolvedStorePaths } from "../src/stores.ts";
+
+assert.equal(canRouteModelAction([], "session/model", {}), true);
+assert.equal(canRouteModelAction([], undefined, {}), false);
+assert.equal(canRouteModelAction(["configured/model"], undefined, {}), true);
+assert.equal(canRouteModelAction(["configured/model"], "session/model", undefined), false);
 
 const personalShared = "/tmp/pi-agent-memory-runtime/personal";
 const personalLocal = "/tmp/pi-agent-memory-runtime/local";

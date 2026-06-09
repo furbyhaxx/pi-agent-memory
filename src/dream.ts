@@ -17,7 +17,8 @@ export function shouldRunDream(args: {
   minSessions: number;
   minMutations: number;
 }): boolean {
-  const hoursElapsed = (args.nowMs - args.lastDreamAtMs) / (1000 * 60 * 60);
+  const lastDreamAtMs = Number.isFinite(args.lastDreamAtMs) ? args.lastDreamAtMs : 0;
+  const hoursElapsed = (args.nowMs - lastDreamAtMs) / (1000 * 60 * 60);
   return (
     hoursElapsed >= args.minHoursBetweenRuns &&
     args.sessionCountSinceLastDream >= args.minSessions &&
@@ -107,7 +108,7 @@ export async function runDreamMaintenance(args: {
     } catch (error) {
       source = "deterministic-fallback";
       warnings.push(`dream model planning failed; used deterministic fallback: ${error instanceof Error ? error.message : String(error)}`);
-      results = (await pruneActiveStores({
+      results = (await reindexActiveStores({
         backend: args.backend,
         stores: args.stores,
         hostId: args.hostId,
@@ -213,41 +214,54 @@ async function applyDreamPlan(args: {
     });
   }
 
-  for (const fileName of args.plan.archives) {
-    if (!isSafeMemoryFileName(fileName)) {
-      for (const result of resultByStore.values()) result.warnings.push(`${fileName}: invalid archive target`);
-      continue;
-    }
-    let archived = false;
-    for (const store of listActiveStores(args.stores)) {
-      if (await args.backend.readText(join(store.path, fileName)) === null) continue;
-      try {
-        await args.backend.archiveFile({ storeDir: store.path, fileName, archiveStamp: args.archiveStamp });
-        resultByStore.get(store.key)?.archivedFiles.push(fileName);
-        archived = true;
-      } catch (error) {
-        resultByStore.get(store.key)?.warnings.push(`${fileName}: failed to archive planned memory: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    }
-    if (!archived) resultByStore.values().next().value?.warnings.push(`${fileName}: archive target not found in active stores`);
-  }
-
+  let createFailures = 0;
   for (const create of args.plan.creates) {
     if (!isSafeMemoryFileName(create.fileName)) {
-      resultByStore.values().next().value?.warnings.push(`${create.fileName}: invalid create target`);
+      firstResult(resultByStore)?.warnings.push(`${create.fileName}: invalid create target`);
+      createFailures++;
       continue;
     }
     const target = targetStoreForCreate(args.stores, create.metadata);
     if (!target) {
-      resultByStore.values().next().value?.warnings.push(`${create.fileName}: no active store available for create`);
+      firstResult(resultByStore)?.warnings.push(`${create.fileName}: no active store available for create`);
+      createFailures++;
       continue;
     }
-    await args.backend.writeText(join(target.path, create.fileName), renderMemoryFile({
-      name: create.fileName.replace(/\.md$/, ""),
-      description: create.description || create.title,
-      metadata: create.metadata,
-      body: create.body,
-    }));
+    try {
+      await args.backend.writeText(join(target.path, create.fileName), renderMemoryFile({
+        name: create.fileName.replace(/\.md$/, ""),
+        description: create.description || create.title,
+        metadata: create.metadata,
+        body: create.body,
+      }));
+    } catch (error) {
+      resultByStore.get(target.key)?.warnings.push(`${create.fileName}: failed to create planned memory: ${error instanceof Error ? error.message : String(error)}`);
+      createFailures++;
+    }
+  }
+
+  const archivesAllowed = args.plan.archives.length === 0 || (args.plan.creates.length > 0 && createFailures === 0);
+  if (archivesAllowed) {
+    for (const fileName of args.plan.archives) {
+      if (!isSafeMemoryFileName(fileName)) {
+        for (const result of resultByStore.values()) result.warnings.push(`${fileName}: invalid archive target`);
+        continue;
+      }
+      let archived = false;
+      for (const store of listActiveStores(args.stores)) {
+        if (await args.backend.readText(join(store.path, fileName)) === null) continue;
+        try {
+          await args.backend.archiveFile({ storeDir: store.path, fileName, archiveStamp: args.archiveStamp });
+          resultByStore.get(store.key)?.archivedFiles.push(fileName);
+          archived = true;
+        } catch (error) {
+          resultByStore.get(store.key)?.warnings.push(`${fileName}: failed to archive planned memory: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+      if (!archived) firstResult(resultByStore)?.warnings.push(`${fileName}: archive target not found in active stores`);
+    }
+  } else {
+    firstResult(resultByStore)?.warnings.push("planned archives skipped because creates were not safely established");
   }
 
   const reindexed = await reindexActiveStores({
@@ -264,6 +278,10 @@ async function applyDreamPlan(args: {
     result.warnings.push(...reindex.warnings);
   }
   return [...resultByStore.values()];
+}
+
+function firstResult(resultByStore: Map<MemoryStoreKey, ActiveStoreMaintenanceResult>): ActiveStoreMaintenanceResult | undefined {
+  return resultByStore.values().next().value;
 }
 
 function targetStoreForCreate(stores: ResolvedStorePaths, metadata: Record<string, string>): { key: MemoryStoreKey; path: string } | null {

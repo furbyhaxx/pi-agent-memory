@@ -3,7 +3,7 @@ import { join, posix, win32 } from "node:path";
 import { completeSimple, type AssistantMessage, type Model } from "@earendil-works/pi-ai";
 import type { MemoryBackend } from "./backend.ts";
 import type { MemoryStoreKey } from "./engine.ts";
-import { parseMemoryIndex, renderMemoryFile, renderMemoryIndex, type MemoryRecord } from "./memory-files.ts";
+import { parseMemoryIndexWithWarnings, renderMemoryFile, renderMemoryIndex, type MemoryRecord } from "./memory-files.ts";
 import { completeWithFallback } from "./model-router.ts";
 import { incrementStoreMutationCount, type StoreMetadataContext } from "./store-metadata.ts";
 import type { ResolvedStorePaths } from "./stores.ts";
@@ -238,9 +238,10 @@ export async function applyPersistenceDecisions(args: {
 
   const indexPath = join(args.storeDir, "MEMORY.md");
   const existingIndex = await args.backend.readText(indexPath);
-  const entries = existingIndex ? parseMemoryIndex(existingIndex) : [];
-  const byFile = new Map(entries.map((entry) => [entry.fileName, entry]));
-  const byTitle = new Map(entries.map((entry) => [entry.title, entry]));
+  const parsedIndex = existingIndex ? parseMemoryIndexWithWarnings(existingIndex) : { entries: [], warnings: [] };
+  warnings.push(...parsedIndex.warnings.map((warning) => `MEMORY.md:${warning.lineNumber}: ${warning.reason}: ${warning.line}`));
+  const byFile = new Map(parsedIndex.entries.map((entry) => [entry.fileName, entry]));
+  const byTitle = new Map(parsedIndex.entries.map((entry) => [entry.title, entry]));
 
   for (const candidate of args.candidates) {
     if (candidate.confidence < 0.8 || looksSecret(candidate.body)) {
