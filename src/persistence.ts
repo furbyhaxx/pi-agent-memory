@@ -332,7 +332,7 @@ export async function applyPersistenceDecisions(args: {
           skipped++;
           continue;
         }
-        if (decision.action === "merge") {
+        if (decision.action === "merge" || decision.action === "replace") {
           candidate = normalizeCandidateMetadata({
             ...candidate,
             title: decision.title || candidate.title,
@@ -686,6 +686,18 @@ export function sanitizeExchangeTextForSaveExtractionModel(exchangeText: string)
   let redactingRole: string | null = null;
   let emittedRedaction = false;
   for (const line of secretRedactedExchange.split(/\r?\n/)) {
+    if (redactingRole) {
+      if (line.trim() === "") {
+        redactingRole = null;
+        emittedRedaction = false;
+        lines.push(line);
+        continue;
+      }
+      if (!emittedRedaction) lines.push(`${redactingRole}: [redacted ${redactingRole} output]`);
+      emittedRedaction = true;
+      continue;
+    }
+
     const prefixed = rolePrefixedLine(line);
     if (prefixed) {
       redactingRole = prefixed.role === "tool" || prefixed.role === "function" ? prefixed.role : null;
@@ -696,11 +708,6 @@ export function sanitizeExchangeTextForSaveExtractionModel(exchangeText: string)
       } else {
         lines.push(`${prefixed.role}: ${redactSecrets(prefixed.text)}`);
       }
-      continue;
-    }
-    if (redactingRole) {
-      if (!emittedRedaction) lines.push(`${redactingRole}: [redacted ${redactingRole} output]`);
-      emittedRedaction = true;
       continue;
     }
     lines.push(redactSecrets(line));
@@ -725,6 +732,7 @@ function parseMergeDecision(raw: string): { action: "replace" | "merge" | "skip"
   const parsed = parseJsonObject(raw);
   if (!isRecord(parsed)) throw new Error("mergeDecision did not return an object");
   const action = parsed.action === "skip" || parsed.action === "merge" || parsed.action === "replace" ? parsed.action : "replace";
+  const body = stringValue(parsed.body).trim() || stringValue(parsed.content).trim();
   const metadata: Record<string, string> = {};
   if (isRecord(parsed.metadata)) {
     for (const [key, value] of Object.entries(parsed.metadata)) if (typeof value === "string" && value.trim()) metadata[key] = value.trim();
@@ -734,7 +742,7 @@ function parseMergeDecision(raw: string): { action: "replace" | "merge" | "skip"
     action,
     title: stringValue(parsed.title).trim() || undefined,
     description: stringValue(parsed.description).trim() || undefined,
-    body: stringValue(parsed.body).trim() || undefined,
+    body: body || undefined,
     metadata: Object.keys(metadata).length ? metadata : undefined,
   };
 }
@@ -789,6 +797,7 @@ function rolePrefixedLine(line: string): { role: string; text: string } | null {
 function messageText(message: unknown): string {
   if (!isRecord(message)) return "";
   const role = typeof message.role === "string" ? message.role : "message";
+  if (role === "tool" || role === "function") return `${role}: [redacted ${role} output]`;
   const content = contentText(message.content);
   return content ? `${role}: ${content}` : "";
 }

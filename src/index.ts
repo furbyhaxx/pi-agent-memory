@@ -620,21 +620,53 @@ function buildStalenessVerifier(args: {
   const sessionModelRef = args.ctx.model ? `${args.ctx.model.provider}/${args.ctx.model.id}` : undefined;
   if (!canRouteModelAction(chain, sessionModelRef, args.ctx.modelRegistry)) return undefined;
   return async (prompt: string) => {
-    const result = await runStalenessVerificationWithModelRouter({
-      prompt,
-      configuredChain: chain,
-      sessionModelRef,
-      modelRegistry: args.ctx.modelRegistry!,
-      signal: args.ctx.signal,
-      now: () => args.engine.getNow(),
-    });
-    args.engine.noteModelUsage("stalenessVerification", {
-      usedModelRef: result.usedModelRef,
-      usedSessionFallback: result.usedSessionFallback,
-      fallback: false,
-    });
-    return result;
+    try {
+      const result = await runStalenessVerificationWithModelRouter({
+        prompt,
+        configuredChain: chain,
+        sessionModelRef,
+        modelRegistry: args.ctx.modelRegistry!,
+        signal: args.ctx.signal,
+        now: () => args.engine.getNow(),
+      });
+      assertValidStalenessVerificationResult(result.text);
+      args.engine.noteModelUsage("stalenessVerification", {
+        usedModelRef: result.usedModelRef,
+        usedSessionFallback: result.usedSessionFallback,
+        fallback: false,
+      });
+      return result;
+    } catch (error) {
+      args.engine.noteModelUsage("stalenessVerification", {
+        fallback: true,
+        fallbackReason: `stalenessVerification model failed; used deterministic archive fallback: ${error instanceof Error ? error.message : String(error)}`,
+      });
+      throw error;
+    }
   };
+}
+
+function assertValidStalenessVerificationResult(raw: string): void {
+  const parsed = parseJsonObject(raw);
+  if (!isRecord(parsed)) throw new Error("stalenessVerification did not return an object");
+  if (parsed.archive !== true && parsed.archive !== false && parsed.stale !== true && parsed.stale !== false) {
+    throw new Error("stalenessVerification did not return archive boolean");
+  }
+}
+
+function parseJsonObject(raw: string): unknown {
+  const trimmed = raw.trim();
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    const match = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i) ?? trimmed.match(/(\{[\s\S]*\})/);
+    if (!match) throw new Error("stalenessVerification returned invalid JSON");
+    return JSON.parse(match[1]);
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function noteModelUsageFromOutcome(

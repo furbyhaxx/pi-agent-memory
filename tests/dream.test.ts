@@ -3,6 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFsMemoryBackend } from "../src/backend.ts";
+import { parseMemoryFile } from "../src/memory-files.ts";
 import { readStoreMetadata } from "../src/store-metadata.ts";
 import { runDreamMaintenance, shouldRunDream } from "../src/dream.ts";
 import type { ResolvedStorePaths } from "../src/stores.ts";
@@ -119,7 +120,7 @@ const modelDream = await runDreamMaintenance({
     prompts.push(prompt);
     return {
       text: JSON.stringify({
-        creates: [{ fileName: "new.md", title: "New memory", description: "New memory", body: "New body.", metadata: { scope: "personal" } }],
+        creates: [{ fileName: "new.md", title: "New memory", description: "New memory", body: "New body.", metadata: { scope: "personal", type: "instruction" } }],
         archives: ["old.md"],
       }),
       usedModelRef: "test/model",
@@ -132,7 +133,9 @@ assert.equal(modelDream.usedModelRef, "test/model");
 assert.equal(prompts[0].includes("Store summaries"), true);
 assert.equal(prompts[0].includes("Old body."), true);
 assert.equal(await backend.readText(join(modelStore, "old.md")), null);
-assert.equal((await backend.readText(join(modelStore, "new.md")))?.includes("New body."), true);
+const modelDreamCreated = parseMemoryFile((await backend.readText(join(modelStore, "new.md"))) ?? "");
+assert.equal(modelDreamCreated.body.includes("New body."), true);
+assert.equal(modelDreamCreated.metadata.type, "user");
 assert.equal((await backend.readText(join(modelStore, "MEMORY.md")))?.includes("new.md"), true);
 
 const unsafePlanStore = join(root, "unsafe-plan", "personal");

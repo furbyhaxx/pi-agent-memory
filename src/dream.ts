@@ -468,6 +468,7 @@ function normalizeCreate(value: unknown): DreamPlan["creates"][number] | null {
       if (typeof metadataValue === "string" && metadataValue.trim()) metadata[key] = metadataValue.trim();
     }
   }
+  metadata.type = normalizeMetadataType(metadata.type);
   return {
     fileName,
     title,
@@ -475,6 +476,24 @@ function normalizeCreate(value: unknown): DreamPlan["creates"][number] | null {
     body,
     metadata,
   };
+}
+
+function normalizeMetadataType(type: string | undefined): "user" | "feedback" | "project" | "reference" {
+  switch ((type ?? "").trim().toLowerCase()) {
+    case "feedback":
+      return "feedback";
+    case "project":
+    case "decision":
+      return "project";
+    case "reference":
+      return "reference";
+    case "user":
+    case "preference":
+    case "instruction":
+      return "user";
+    default:
+      return "reference";
+  }
 }
 
 function parseJson(raw: string): unknown {
