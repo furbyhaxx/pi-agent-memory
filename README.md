@@ -1,25 +1,31 @@
 # pi-agent-memory
 
-Claude-style portable memory for pi. The v0.1 surface loads as an always-on pi extension, resolves shared and host-local memory stores, injects matching memories into the system prompt, and exposes `/memory:*` inspection commands.
+Claude-style portable memory for pi. `pi-agent-memory` runs as an always-on pi package extension, resolves shared and host-local memory stores, recalls matching memories into the system prompt, persists durable memories after agent turns, and performs maintenance/dream passes over the active stores.
 
 ## Install
 
-Install from the repository remote:
+Install from the GitHub repository:
 
 ```sh
-pi install git:https://github.com/furbyhax/pi-agent-memory
+pi install git:https://github.com/furbyhax/pi-agent-memory.git
 ```
 
-Or from a local checkout:
+Pin a tag or commit when installing a release:
 
 ```sh
-git clone https://github.com/furbyhax/pi-agent-memory
+pi install git:https://github.com/furbyhax/pi-agent-memory.git@v0.1.0
+```
+
+Or install from a local checkout:
+
+```sh
+git clone https://github.com/furbyhax/pi-agent-memory.git
 cd pi-agent-memory
 npm install
 pi install ./
 ```
 
-For a one-off test without installing, run pi with the extension path:
+For a one-off test without installing, run pi with the package path:
 
 ```sh
 pi -e .
@@ -45,7 +51,8 @@ Example:
     "hostId": "work-laptop",
     "recall": {
       "maxCandidates": 8,
-      "maxInjected": 5
+      "maxInjected": 5,
+      "maxReminderChars": 6000
     },
     "dream": {
       "minHoursBetweenRuns": 24,
@@ -64,23 +71,29 @@ Example:
 }
 ```
 
-If `sharedRoot` is omitted, pi-agent-memory uses a local fallback under the pi agent directory. If `hostId` is omitted, the current hostname is slugified and used.
+- `sharedRoot`: portable shared memory root. If omitted, shared stores fall back under the pi agent directory.
+- `hostId`: host-local store id. If omitted, the current hostname is slugified.
+- `recall.maxCandidates`: number of indexed memories shortlisted before injection.
+- `recall.maxInjected`: maximum full memory bodies injected into a turn.
+- `recall.maxReminderChars`: maximum characters in the injected memory reminder.
+- `dream.*`: thresholds for scheduled dream maintenance.
+- `modelChains.*`: ordered model references for each LLM-assisted action. Model references use `provider/model-id` or `provider/model-id:thinkingLevel`. Empty chains use the current session model as an implicit fallback when available; otherwise deterministic behavior is used. `mergeDecision` and `stalenessVerification` are parsed and reported but are not used by a runtime action in this release.
 
 ## Commands
 
-All commands currently post a report message to the transcript. Commands marked report-only do not mutate memory files yet.
+Commands post a report message to the transcript. Mutating commands update active memory stores.
 
 ```text
-/memory:status        Report active stores, host/project identity, loaded recall counts, and dream state.
-/memory:inspect       Report the current in-memory runtime snapshot without changing files.
-/memory:search        Report loaded recall availability; manual search is not implemented yet.
-/memory:recall-debug  Report the last recall shortlist, selected memories, and reminder text.
-/memory:dream         Report dream-maintenance wiring status; report-only.
-/memory:reindex       Report reindex wiring status; report-only.
-/memory:prune         Report prune wiring status; report-only.
-/memory:project-id    Report project fingerprint inputs and the resolved project id.
-/memory:models        Report configured per-action model chains.
-/memory:config        Report merged memory config values and source files.
+/memory:status        Report active stores, host/project identity, indexed recall counts, selected recall body count, persistence, and dream state. Report-only.
+/memory:inspect       Report the current in-memory runtime snapshot. Report-only.
+/memory:search <q>    Search active MEMORY.md indexes and memory file bodies. Read-only.
+/memory:recall-debug  Report the last recall shortlist, selected memories, reminder text, and runtime warnings. Report-only.
+/memory:dream         Run dream maintenance over active stores now; may reindex, prune/archive duplicate or obsolete memories, create planned memories when model-backed planning succeeds, and update dream metadata.
+/memory:reindex       Rebuild MEMORY.md indexes for active stores and update store maintenance metadata.
+/memory:prune         Archive duplicate-title memory files within each active store, then reindex and update store maintenance metadata.
+/memory:project-id    Report project fingerprint inputs and the resolved stable project id. Report-only.
+/memory:models        Report configured per-action model chains and last model/fallback usage. Report-only.
+/memory:config        Report merged memory config values and source files. Report-only.
 ```
 
 ## Store layout
@@ -98,17 +111,18 @@ When `sharedRoot` is not configured, the shared root falls back to:
 ${PI_CODING_AGENT_DIR:-~/.pi/agent}/pi-agent-memory/shared-fallback/
 ```
 
-Project stores are enabled only when the project is trusted. The project registry is stored at:
+Project stores are enabled only when the project is trusted. Stable project ids are recorded in:
 
 ```text
-${PI_CODING_AGENT_DIR:-~/.pi/agent}/pi-agent-memory/projects.json
+${PI_CODING_AGENT_DIR:-~/.pi/agent}/pi-agent-memory/registry/projects.json
 ```
 
-Each store uses Claude-compatible markdown memory files plus a `MEMORY.md` index:
+Each store uses Claude-compatible markdown memory files plus a `MEMORY.md` index and store metadata:
 
 ```text
 <store>/
   MEMORY.md
+  .pi-store.json
   some-memory.md
   .archive/
     old-memory__2026-06-09T12-00-00Z.md
@@ -118,9 +132,21 @@ Each store uses Claude-compatible markdown memory files plus a `MEMORY.md` index
 
 On session start the extension:
 
-1. Resolves pi's agent directory and project trust state.
-2. Loads merged config.
+1. Resolves pi's agent directory and the effective project trust state.
+2. Loads merged global/project config, honoring project config only for trusted projects.
 3. Resolves host id, project fingerprint, stable project id, and active store paths.
-4. Loads indexed memory entries from active stores.
+4. Increments per-store session counters in `.pi-store.json`.
+5. Loads indexed memory entries from active stores.
+6. Runs scheduled dream maintenance when all configured dream thresholds are due.
 
-Before each agent turn, it reloads active stores and injects a `<memory-runtime>` reminder into the system prompt when memories match the user prompt.
+Before each agent turn, it reloads active `MEMORY.md` indexes, selects matching memories for the user prompt, loads selected memory bodies, optionally uses configured/session models for selection and synthesis, and injects a `<memory-runtime>` reminder into the system prompt when selected memories produce reminder text.
+
+After each agent turn, it extracts durable memories from the exchange, writes created/updated markdown memory files into the appropriate shared or host-local store, refreshes `MEMORY.md`, increments mutation counters, refreshes recall state, and may run scheduled dream maintenance if thresholds are due. Extraction uses the `saveExtraction` model chain or session-model fallback when available; otherwise deterministic extraction is used. Secret-looking or low-confidence candidates are skipped.
+
+Dream maintenance considers active stores and recent transcript previews. With a usable `dream` model chain or session model it can apply model-planned creates/archives; otherwise it performs deterministic prune/reindex maintenance. Dream runs update `lastDreamAt` and reset dream session/mutation counters.
+
+Trust gating follows pi project trust:
+
+- Project config and project stores are disabled when project trust is not granted.
+- The extension participates in pi's `project_trust` flow when loaded as a user/global or CLI extension, honoring remembered decisions and prompting only when UI is available.
+- `--approve` enables project memory for the current run; `--no-approve` disables it.
