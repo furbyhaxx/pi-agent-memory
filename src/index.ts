@@ -9,13 +9,18 @@ import { registerMemoryCommands } from "./commands.ts";
 import { MemoryEngine, type MemoryStoreKey } from "./engine.ts";
 import { normalizeGitRemote, resolveHostId, resolveProjectFingerprint, resolveStableProjectId } from "./identity.ts";
 import { isSafeMemoryFileName, parseMemoryFile, parseMemoryIndexWithWarnings } from "./memory-files.ts";
+import { pruneActiveStores, reindexActiveStores, renderPruneReport, renderReindexReport } from "./maintenance.ts";
 import { buildRecallDebugSnapshot, renderRecallReminder, selectRecallCandidates, type RecallEntry, type RecallIndexEntry } from "./recall.ts";
-import { resolveStorePaths, type ResolvedStorePaths } from "./stores.ts";
+import { listActiveStores, resolveStorePaths, type ResolvedStorePaths } from "./stores.ts";
+import { renderMemorySearchReport, searchMemoryStores } from "./search.ts";
+import { incrementStoreSessionCount, type StoreMetadata } from "./store-metadata.ts";
 import type { PiAgentMemoryConfig } from "./types.ts";
 
 export interface CurrentRuntime {
   config: PiAgentMemoryConfig;
   stores: ResolvedStorePaths;
+  hostId: string;
+  projectId: string;
   recallIndexEntries: LoadedRecallIndexEntry[];
   recallWarnings: string[];
 }
@@ -40,7 +45,38 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
   const engine = new MemoryEngine();
   const backend = createFsMemoryBackend();
   let currentRuntime: CurrentRuntime | undefined;
-  registerMemoryCommands(pi, engine);
+  registerMemoryCommands(pi, engine, async (command, args) => {
+    if (command === "memory:search") {
+      if (!currentRuntime) return "pi-agent-memory search: no runtime state recorded yet.";
+      const result = await searchMemoryStores({ backend, stores: currentRuntime.stores, query: args });
+      return renderMemorySearchReport({ query: args, result });
+    }
+    if (command === "memory:reindex") {
+      if (!currentRuntime) return "pi-agent-memory reindex: no runtime state recorded yet.";
+      const result = await reindexActiveStores({
+        backend,
+        stores: currentRuntime.stores,
+        hostId: currentRuntime.hostId,
+        projectId: currentRuntime.projectId,
+        now: () => engine.getNow(),
+      });
+      currentRuntime = await refreshRecallRuntime({ currentRuntime, backend, engine });
+      return renderReindexReport(result);
+    }
+    if (command === "memory:prune") {
+      if (!currentRuntime) return "pi-agent-memory prune: no runtime state recorded yet.";
+      const result = await pruneActiveStores({
+        backend,
+        stores: currentRuntime.stores,
+        hostId: currentRuntime.hostId,
+        projectId: currentRuntime.projectId,
+        now: () => engine.getNow(),
+      });
+      currentRuntime = await refreshRecallRuntime({ currentRuntime, backend, engine });
+      return renderPruneReport(result);
+    }
+    return engine.renderCommandReport(command);
+  });
 
   pi.on("project_trust", async (event, ctx) => {
     const agentDir = getAgentDir();
@@ -85,6 +121,12 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
       projectId,
       enableProjectStore: engine.shouldUseProjectMemory({ trustedProject: projectTrusted, projectId }),
     });
+    const storeMetadata = await incrementActiveStoreSessionCounts({
+      backend,
+      stores,
+      hostId,
+      projectId,
+    });
     const loadedIndex = await loadRecallIndexFromStores(stores, backend);
     engine.noteRuntimeState({
       cwd,
@@ -100,11 +142,11 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
       recall: configResult.config.memory.recall,
       dream: configResult.config.memory.dream,
       modelChains: configResult.config.memory.modelChains,
-      lastDreamAt: undefined,
+      lastDreamAt: latestMetadataTimestamp(storeMetadata, "lastDreamAt") ?? undefined,
     });
     engine.updateRecallIndexEntries(loadedIndex.entries, loadedIndex.counts, loadedIndex.warnings);
     engine.updateLoadedRecallEntries([]);
-    currentRuntime = { config: configResult.config, stores, recallIndexEntries: loadedIndex.entries, recallWarnings: loadedIndex.warnings };
+    currentRuntime = { config: configResult.config, stores, hostId, projectId, recallIndexEntries: loadedIndex.entries, recallWarnings: loadedIndex.warnings };
   });
 
   pi.on("before_agent_start", async (event, _ctx) => {
@@ -183,6 +225,51 @@ function toActiveStorePaths(stores: ResolvedStorePaths): Partial<Record<MemorySt
   };
 }
 
+async function incrementActiveStoreSessionCounts(args: {
+  backend: MemoryBackend;
+  stores: ResolvedStorePaths;
+  hostId: string;
+  projectId?: string;
+}): Promise<StoreMetadata[]> {
+  const metadata: StoreMetadata[] = [];
+  for (const store of listActiveStores(args.stores)) {
+    metadata.push(await incrementStoreSessionCount({
+      backend: args.backend,
+      storeDir: store.path,
+      context: {
+        storeKey: store.key,
+        hostId: args.hostId,
+        projectId: args.projectId,
+        sharedPortable: args.stores.sharedPortable,
+      },
+    }));
+  }
+  return metadata;
+}
+
+function latestMetadataTimestamp(metadata: StoreMetadata[], key: "lastDreamAt" | "lastMaintenanceAt"): string | null {
+  return metadata
+    .map((entry) => entry[key])
+    .filter((value): value is string => Boolean(value))
+    .sort()
+    .at(-1) ?? null;
+}
+
+async function refreshRecallRuntime(args: {
+  currentRuntime: CurrentRuntime;
+  backend: MemoryBackend;
+  engine: MemoryEngine;
+}): Promise<CurrentRuntime> {
+  const loadedIndex = await loadRecallIndexFromStores(args.currentRuntime.stores, args.backend);
+  const currentRuntime = {
+    ...args.currentRuntime,
+    recallIndexEntries: loadedIndex.entries,
+    recallWarnings: loadedIndex.warnings,
+  };
+  args.engine.updateRecallIndexEntries(loadedIndex.entries, loadedIndex.counts, loadedIndex.warnings);
+  return currentRuntime;
+}
+
 export async function prepareRecallRuntimeInjection(args: {
   currentRuntime: CurrentRuntime;
   backend: MemoryBackend;
@@ -219,7 +306,7 @@ export async function loadRecallIndexFromStores(stores: ResolvedStorePaths, back
   const entries: LoadedRecallIndexEntry[] = [];
   const counts: Partial<Record<MemoryStoreKey, number>> = {};
   const warnings: string[] = [];
-  for (const store of activeStores(stores)) {
+  for (const store of listActiveStores(stores)) {
     const indexText = await backend.readText(join(store.path, "MEMORY.md"));
     if (indexText === null) {
       counts[store.key] = 0;
@@ -280,13 +367,4 @@ export async function loadSelectedRecallEntriesFromStores(
     }
   }
   return { entries, warnings };
-}
-
-function activeStores(stores: ResolvedStorePaths): Array<{ key: MemoryStoreKey; path: string; kind: RecallIndexEntry["storeKind"] }> {
-  return [
-    { key: "personalShared", path: stores.personalShared, kind: "shared" },
-    { key: "personalLocal", path: stores.personalLocal, kind: "host-local" },
-    stores.projectShared ? { key: "projectShared", path: stores.projectShared, kind: "shared" as const } : undefined,
-    stores.projectLocal ? { key: "projectLocal", path: stores.projectLocal, kind: "host-local" as const } : undefined,
-  ].filter((store): store is { key: MemoryStoreKey; path: string; kind: RecallIndexEntry["storeKind"] } => Boolean(store));
 }

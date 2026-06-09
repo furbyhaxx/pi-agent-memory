@@ -87,9 +87,9 @@ export class MemoryEngine {
       case "memory:dream":
         return this.renderReportOnlyAction("dream maintenance");
       case "memory:reindex":
-        return this.renderReportOnlyAction("reindexing");
+        return this.renderRuntimeActionUnavailable("reindex");
       case "memory:prune":
-        return this.renderReportOnlyAction("pruning");
+        return this.renderRuntimeActionUnavailable("prune");
       case "memory:project-id":
         return this.renderProjectIdReport();
       case "memory:models":
@@ -190,13 +190,17 @@ export class MemoryEngine {
 
   private renderSearchReport(): string {
     const indexed = this.recallIndexEntries.length || sumCounts(this.runtimeState?.indexedRecallEntryCounts ?? {});
-    const selectedBodies = this.recallEntries.length;
     return [
       "pi-agent-memory search",
-      "Search is not implemented as a mutating or interactive action yet.",
-      `Indexed recall entries available to automatic recall: ${indexed}`,
-      `Selected recall bodies loaded from the last recall: ${selectedBodies}`,
-      "No search was executed and no files were changed.",
+      "Usage: /memory:search <query>",
+      `Indexed recall entries currently loaded: ${indexed}`,
+    ].join("\n");
+  }
+
+  private renderRuntimeActionUnavailable(action: "reindex" | "prune"): string {
+    return [
+      `pi-agent-memory ${action}`,
+      `Manual ${action} requires the extension runtime so active stores can be read and updated.`,
     ].join("\n");
   }
 

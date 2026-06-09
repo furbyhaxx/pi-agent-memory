@@ -107,6 +107,8 @@ const prepared = await prepareRecallRuntimeInjection({
   currentRuntime: {
     config: DEFAULT_MEMORY_CONFIG,
     stores,
+    hostId: "host-a",
+    projectId: "project-a",
     recallIndexEntries: loadedIndex.entries,
     recallWarnings: loadedIndex.warnings,
   },
