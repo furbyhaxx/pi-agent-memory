@@ -27,15 +27,22 @@ export const DEFAULT_MEMORY_CONFIG: PiAgentMemoryConfig = {
   },
 };
 
-export function loadMemoryConfig(cwd: string, agentDir = getAgentDir()): LoadedMemoryConfig {
+export function loadMemoryConfig(
+  cwd: string,
+  agentDir = getAgentDir(),
+  options: { projectTrusted?: boolean } = {},
+): LoadedMemoryConfig {
   const globalPath = join(agentDir, "pi-agent-memory.json");
   const projectPath = join(cwd, ".pi", "pi-agent-memory.json");
   const globalConfig = readConfigFile(globalPath);
-  const projectConfig = readConfigFile(projectPath);
+  const projectTrusted = options.projectTrusted ?? true;
+  const projectConfig = projectTrusted ? readConfigFile(projectPath) : {};
   const merged = deepMerge(deepMerge(DEFAULT_MEMORY_CONFIG, globalConfig), projectConfig);
   return {
     config: sanitizeConfig(merged),
-    sources: [globalPath, projectPath].filter((path) => existsSync(path)),
+    sources: [globalPath, projectTrusted ? projectPath : undefined]
+      .filter((path): path is string => typeof path === "string")
+      .filter((path) => existsSync(path)),
   };
 }
 

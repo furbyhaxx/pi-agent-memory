@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { getAgentDir, ProjectTrustStore } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, hasProjectTrustInputs, ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 import { execFileSync } from "node:child_process";
 import { hostname } from "node:os";
 import { basename, join, resolve as resolvePath } from "node:path";
@@ -55,7 +55,8 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
   pi.on("session_start", async (_event, ctx) => {
     const agentDir = getAgentDir();
     const cwd = normalizeCwd(ctx.cwd);
-    const configResult = loadMemoryConfig(cwd, agentDir);
+    const projectTrusted = resolveEffectiveProjectTrust({ agentDir, cwd });
+    const configResult = loadMemoryConfig(cwd, agentDir, { projectTrusted });
     const hostId = resolveHostId({ configuredHostId: configResult.config.memory.hostId, hostname: hostname() });
     const normalizedRemote = resolveGitOrigin(cwd);
     const projectFingerprint = resolveProjectFingerprint({ normalizedRemote, cwd });
@@ -64,7 +65,6 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
       fingerprint: projectFingerprint,
       suggestedId: suggestProjectId(projectFingerprint, cwd),
     });
-    const projectTrusted = Boolean(resolveProjectTrustDecision(agentDir, cwd));
     const stores = resolveStorePaths({
       agentDir,
       sharedRoot: configResult.config.memory.sharedRoot,
@@ -114,6 +114,32 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
 
 function resolveProjectTrustDecision(agentDir: string, cwd: string): boolean | null {
   return new ProjectTrustStore(agentDir).get(cwd);
+}
+
+export function resolveEffectiveProjectTrust(args: {
+  agentDir: string;
+  cwd: string;
+  argv?: readonly string[];
+  trustStore?: Pick<ProjectTrustStore, "get">;
+  hasTrustInputs?: (cwd: string) => boolean;
+}): boolean {
+  const cliOverride = resolveProjectTrustOverride(args.argv ?? process.argv.slice(2));
+  if (cliOverride !== undefined) return cliOverride;
+
+  const hasTrustInputs = args.hasTrustInputs ?? hasProjectTrustInputs;
+  if (!hasTrustInputs(args.cwd)) return true;
+
+  const trustStore = args.trustStore ?? new ProjectTrustStore(args.agentDir);
+  return trustStore.get(args.cwd) === true;
+}
+
+function resolveProjectTrustOverride(argv: readonly string[]): boolean | undefined {
+  let override: boolean | undefined;
+  for (const arg of argv) {
+    if (arg === "--approve" || arg === "-a") override = true;
+    if (arg === "--no-approve" || arg === "-na") override = false;
+  }
+  return override;
 }
 
 function normalizeCwd(cwd: string): string {

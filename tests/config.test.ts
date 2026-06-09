@@ -68,4 +68,11 @@ assert.deepEqual(loaded.sources, [
   join(cwd, ".pi", "pi-agent-memory.json"),
 ]);
 
+const untrusted = loadMemoryConfig(cwd, agentDir, { projectTrusted: false });
+assert.equal(untrusted.config.memory.sharedRoot, "/srv/pi-memory");
+assert.equal(untrusted.config.memory.recall.maxCandidates, 6);
+assert.equal(untrusted.config.memory.recall.maxInjected, 5);
+assert.equal(untrusted.config.memory.dream.minSessions, 3);
+assert.deepEqual(untrusted.sources, [join(agentDir, "pi-agent-memory.json")]);
+
 console.log("config tests passed");
