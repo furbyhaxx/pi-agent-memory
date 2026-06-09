@@ -2,7 +2,14 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 export function findRecentSessionFiles(sessionDir: string, maxFiles = 5): string[] {
-  return readdirSync(sessionDir)
+  let files: string[];
+  try {
+    files = readdirSync(sessionDir);
+  } catch {
+    return [];
+  }
+
+  return files
     .filter((file) => file.endsWith(".jsonl"))
     .map((file) => ({ file, mtimeMs: statSync(join(sessionDir, file)).mtimeMs }))
     .sort((a, b) => b.mtimeMs - a.mtimeMs)
