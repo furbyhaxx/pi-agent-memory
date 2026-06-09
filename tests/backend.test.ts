@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFsMemoryBackend } from "../src/backend.ts";
@@ -9,9 +9,41 @@ const backend = createFsMemoryBackend();
 
 await backend.writeText(join(root, "personal", "MEMORY.md"), "- [Seed](seed.md) — seed\n");
 await backend.writeText(join(root, "personal", "seed.md"), "seed body\n");
+mkdirSync(join(root, "empty-dir"));
 
 assert.equal(await backend.readText(join(root, "personal", "MEMORY.md")), "- [Seed](seed.md) — seed\n");
+assert.equal(await backend.readText(join(root, "missing.md")), null);
+await assert.rejects(() => backend.readText(join(root, "empty-dir")), /EISDIR|illegal operation on a directory/);
+
 assert.deepEqual((await backend.listMarkdownFiles(join(root, "personal"))).sort(), ["MEMORY.md", "seed.md"]);
+assert.deepEqual(await backend.listMarkdownFiles(join(root, "missing-dir")), []);
+assert.deepEqual(await backend.listMarkdownFiles(join(root, "personal", "seed.md")), []);
+await assert.rejects(() => backend.listMarkdownFiles(join(root, "a".repeat(5000))), /ENAMETOOLONG|name too long/);
+
+await assert.rejects(
+  () => backend.archiveFile({
+    storeDir: join(root, "personal"),
+    fileName: "../seed.md",
+    archiveStamp: "2026-06-09T12-00-00Z",
+  }),
+  /Invalid archive fileName/,
+);
+await assert.rejects(
+  () => backend.archiveFile({
+    storeDir: join(root, "personal"),
+    fileName: "nested/seed.md",
+    archiveStamp: "2026-06-09T12-00-00Z",
+  }),
+  /Invalid archive fileName/,
+);
+await assert.rejects(
+  () => backend.archiveFile({
+    storeDir: join(root, "personal"),
+    fileName: "nested\\seed.md",
+    archiveStamp: "2026-06-09T12-00-00Z",
+  }),
+  /Invalid archive fileName/,
+);
 
 await backend.archiveFile({
   storeDir: join(root, "personal"),
