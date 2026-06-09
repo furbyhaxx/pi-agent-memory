@@ -236,6 +236,29 @@ assert.equal(overwritePlanDream.warnings.some((warning) => warning.includes("pla
 assert.equal(overwritePlanDream.warnings.some((warning) => warning.includes("planned archives skipped")), true);
 assert.equal(overwritePlanDream.results.find((result) => result.storeKey === "personalShared")?.archivedFiles.length, 0);
 
+const secretCreatePlanStore = join(root, "secret-create-plan", "personal");
+const secretCreatePlanStores: ResolvedStorePaths = {
+  personalShared: secretCreatePlanStore,
+  personalLocal: join(root, "secret-create-plan", "local"),
+  sharedPortable: false,
+};
+await backend.writeText(join(secretCreatePlanStore, "old.md"), `---\nname: old\ndescription: Existing memory\nmetadata: {}\n---\nExisting body must remain.\n`);
+const secretCreatePlanDream = await runDreamMaintenance({
+  backend,
+  stores: secretCreatePlanStores,
+  hostId: "host-a",
+  now: () => Date.parse("2026-06-09T13:33:00.000Z"),
+  dreamPlanner: async () => JSON.stringify({
+    creates: [{ fileName: "secret.md", title: "Secret memory", description: "API key memory", body: "api_key=super-secret-value must not be persisted", metadata: { scope: "personal" } }],
+    archives: [{ storeKey: "personalShared", fileName: "old.md" }],
+  }),
+});
+assert.equal(secretCreatePlanDream.source, "llm");
+assert.equal(await backend.readText(join(secretCreatePlanStore, "secret.md")), null);
+assert.equal(await backend.readText(join(secretCreatePlanStore, "old.md")) !== null, true);
+assert.equal(secretCreatePlanDream.warnings.some((warning) => warning.includes("planned create looks sensitive")), true);
+assert.equal(secretCreatePlanDream.warnings.some((warning) => warning.includes("planned archives skipped")), true);
+
 const mixedMalformedPlanStore = join(root, "mixed-malformed-plan", "personal");
 const mixedMalformedPlanStores: ResolvedStorePaths = {
   personalShared: mixedMalformedPlanStore,

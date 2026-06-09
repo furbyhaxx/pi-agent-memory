@@ -12,6 +12,7 @@ import { normalizeGitRemote, resolveConfiguredProjectId, resolveHostId, resolveP
 import { isSafeMemoryFileName, parseMemoryFile, parseMemoryIndexWithWarnings } from "./memory-files.ts";
 import { pruneActiveStores, reindexActiveStores, renderPruneReport, renderReindexReport } from "./maintenance.ts";
 import { exchangeTextFromMessages, persistExchangeMemories, runMergeDecisionWithModelRouter, runSaveExtractionWithModelRouter } from "./persistence.ts";
+import { escapeMemoryRuntimeText } from "./prompt-safety.ts";
 import { buildRecallDebugSnapshot, enforceMaxReminderChars, recallMemoryKey, renderRecallReminder, runRecallSelectionWithModelRouter, runRecallSynthesisWithModelRouter, selectRecallCandidates, type RecallEntry, type RecallIndexEntry } from "./recall.ts";
 import { listActiveStores, resolveStorePaths, type ResolvedStorePaths } from "./stores.ts";
 import { renderMemorySearchReport, searchMemoryStores } from "./search.ts";
@@ -191,7 +192,7 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
     currentRuntime = prepared.currentRuntime;
     if (!prepared.reminder) return undefined;
     return {
-      systemPrompt: `${event.systemPrompt}\n\n<memory-runtime>\n${prepared.reminder}\n</memory-runtime>`,
+      systemPrompt: `${event.systemPrompt}\n\n<memory-runtime>\n${escapeMemoryRuntimeText(prepared.reminder)}\n</memory-runtime>`,
     };
   });
 

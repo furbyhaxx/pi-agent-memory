@@ -3,6 +3,7 @@ import type { MemoryBackend } from "./backend.ts";
 import type { MemoryStoreKey } from "./engine.ts";
 import { isSafeMemoryFileName, renderMemoryFile } from "./memory-files.ts";
 import { completeTextWithFallback, type ModelRouterRegistry } from "./model-router.ts";
+import { memoryCandidateLooksSecret, shouldUseHostLocalStore } from "./persistence.ts";
 import { pruneActiveStores, reindexActiveStores, type ActiveStoreMaintenanceResult } from "./maintenance.ts";
 import { touchStoreDream, touchStoreMaintenance } from "./store-metadata.ts";
 import { withStoreMutationLock } from "./store-lock.ts";
@@ -297,7 +298,13 @@ async function applyDreamPlan(args: {
       createFailures++;
       continue;
     }
-    const target = targetStoreForCreate(args.stores, create.metadata);
+    if (memoryCandidateLooksSecret(create)) {
+      firstResult(resultByStore)?.warnings.push(`${create.fileName}: planned create looks sensitive; create skipped`);
+      createFailures++;
+      continue;
+    }
+    const metadata = dreamCreateMetadata(create);
+    const target = targetStoreForCreate(args.stores, metadata);
     if (!target) {
       firstResult(resultByStore)?.warnings.push(`${create.fileName}: no active store available for create`);
       createFailures++;
@@ -310,7 +317,7 @@ async function applyDreamPlan(args: {
         await args.backend.writeText(join(target.path, create.fileName), renderMemoryFile({
           name: create.fileName.replace(/\.md$/, ""),
           description: create.description || create.title,
-          metadata: create.metadata,
+          metadata,
           body: create.body,
         }));
         return true;
@@ -394,6 +401,14 @@ async function applyDreamPlan(args: {
 
 function firstResult(resultByStore: Map<MemoryStoreKey, ActiveStoreMaintenanceResult>): ActiveStoreMaintenanceResult | undefined {
   return resultByStore.values().next().value;
+}
+
+function dreamCreateMetadata(create: DreamPlan["creates"][number]): Record<string, string> {
+  const metadata = { ...create.metadata };
+  if (!Object.hasOwn(metadata, "portability") && shouldUseHostLocalStore([create.title, create.description, create.body].join("\n"))) {
+    metadata.portability = "host-local";
+  }
+  return metadata;
 }
 
 function targetStoreForCreate(stores: ResolvedStorePaths, metadata: Record<string, string>): { key: MemoryStoreKey; path: string } | null {

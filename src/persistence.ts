@@ -18,6 +18,13 @@ export interface PersistenceCandidate {
   confidence: number;
 }
 
+export interface MemorySafetyCandidate {
+  title: string;
+  description: string;
+  body: string;
+  metadata: Record<string, string>;
+}
+
 export type PersistenceExtractionSource = "deterministic" | "llm" | "deterministic-fallback";
 
 export interface PersistenceExtractionResult {
@@ -977,11 +984,15 @@ function shouldUseHostLocalCandidate(candidate: PersistenceCandidate): boolean {
   return shouldUseHostLocalStore(candidateSafetyText(candidate));
 }
 
-function candidateLooksSecret(candidate: PersistenceCandidate): boolean {
+export function memoryCandidateLooksSecret(candidate: MemorySafetyCandidate): boolean {
   return looksSecret(candidateSafetyText(candidate));
 }
 
-function candidateSafetyText(candidate: PersistenceCandidate): string {
+function candidateLooksSecret(candidate: PersistenceCandidate): boolean {
+  return memoryCandidateLooksSecret(candidate);
+}
+
+function candidateSafetyText(candidate: MemorySafetyCandidate): string {
   return [
     candidate.title,
     candidate.description,
