@@ -7,14 +7,35 @@ export interface ParsedModelRef {
   raw: string;
 }
 
+const SUPPORTED_THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh"]);
+
 export function parseModelRef(input: string): ParsedModelRef | null {
-  const match = input.trim().match(/^([^/\s]+)\/([^:\s]+)(?::([^\s]+))?$/);
-  if (!match) return null;
+  const raw = input.trim();
+  const separatorIndex = raw.indexOf("/");
+  if (separatorIndex <= 0 || separatorIndex === raw.length - 1) return null;
+
+  const provider = raw.slice(0, separatorIndex);
+  if (/\s|\//.test(provider)) return null;
+
+  let id = raw.slice(separatorIndex + 1);
+  if (/\s/.test(id)) return null;
+
+  let thinkingLevel: string | undefined;
+  const suffixIndex = id.lastIndexOf(":");
+  if (suffixIndex >= 0) {
+    const suffix = id.slice(suffixIndex + 1);
+    if (SUPPORTED_THINKING_LEVELS.has(suffix)) {
+      thinkingLevel = suffix;
+      id = id.slice(0, suffixIndex);
+      if (!id) return null;
+    }
+  }
+
   return {
-    provider: match[1],
-    id: match[2],
-    thinkingLevel: match[3] || undefined,
-    raw: input.trim(),
+    provider,
+    id,
+    thinkingLevel,
+    raw,
   };
 }
 

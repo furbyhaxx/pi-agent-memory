@@ -19,6 +19,27 @@ assert.deepEqual(parseModelRef("anthropic/claude-sonnet-4.5:high"), {
   raw: "anthropic/claude-sonnet-4.5:high",
 });
 
+assert.deepEqual(parseModelRef("openrouter/openai/gpt-4o-mini:high"), {
+  provider: "openrouter",
+  id: "openai/gpt-4o-mini",
+  thinkingLevel: "high",
+  raw: "openrouter/openai/gpt-4o-mini:high",
+});
+
+assert.deepEqual(parseModelRef("openrouter/meta-llama/llama-3.1-8b-instruct:free"), {
+  provider: "openrouter",
+  id: "meta-llama/llama-3.1-8b-instruct:free",
+  thinkingLevel: undefined,
+  raw: "openrouter/meta-llama/llama-3.1-8b-instruct:free",
+});
+
+assert.deepEqual(parseModelRef("custom/provider-model:nonthinking:low"), {
+  provider: "custom",
+  id: "provider-model:nonthinking",
+  thinkingLevel: "low",
+  raw: "custom/provider-model:nonthinking:low",
+});
+
 assert.equal(parseModelRef("broken-value"), null);
 assert.deepEqual(
   buildModelAttemptOrder(["google/gemini-2.5-flash", "anthropic/claude-sonnet-4.5:high"], "openai/gpt-5-mini:low"),
