@@ -3,7 +3,7 @@ import type { MemoryBackend } from "./backend.ts";
 import type { MemoryStoreKey } from "./engine.ts";
 import { isSafeMemoryFileName, renderMemoryFile } from "./memory-files.ts";
 import { completeTextWithFallback, type ModelRouterRegistry } from "./model-router.ts";
-import { memoryCandidateLooksSecret, shouldUseHostLocalStore } from "./persistence.ts";
+import { memoryCandidateLooksSecret, sanitizeMemoryTextForModelPrompt, shouldUseHostLocalStore } from "./persistence.ts";
 import { pruneActiveStores, reindexActiveStores, type ActiveStoreMaintenanceResult } from "./maintenance.ts";
 import { touchStoreDream, touchStoreMaintenance } from "./store-metadata.ts";
 import { withStoreMutationLock } from "./store-lock.ts";
@@ -190,7 +190,7 @@ export async function runDreamPlanningWithModelRouter(args: {
     sessionModelRef: args.sessionModelRef,
     modelRegistry: args.modelRegistry,
     systemPrompt: DREAM_SYSTEM_PROMPT,
-    userPrompt: args.prompt,
+    userPrompt: sanitizeMemoryTextForModelPrompt(args.prompt),
     signal: args.signal,
     now: args.now,
   });
@@ -210,7 +210,7 @@ export async function runStalenessVerificationWithModelRouter(args: {
     sessionModelRef: args.sessionModelRef,
     modelRegistry: args.modelRegistry,
     systemPrompt: STALENESS_VERIFICATION_SYSTEM_PROMPT,
-    userPrompt: args.prompt,
+    userPrompt: sanitizeMemoryTextForModelPrompt(args.prompt),
     signal: args.signal,
     now: args.now,
   });
@@ -226,7 +226,7 @@ async function gatherStoreSummaries(args: { backend: MemoryBackend; stores: Reso
       for (const file of files.filter((file) => file.endsWith(".md") && file !== "MEMORY.md" && isSafeMemoryFileName(file)).sort()) {
         try {
           const body = await args.backend.readText(join(store.path, file));
-          memoryBodies.push(`### ${file}\n${body?.trim() || "(empty)"}`);
+          memoryBodies.push(`### ${file}\n${sanitizeMemoryTextForModelPrompt(body?.trim() || "(empty)")}`);
         } catch (error) {
           args.warnings.push(`${store.key}/${file}: failed to read memory body for dream: ${error instanceof Error ? error.message : String(error)}`);
         }
@@ -234,7 +234,7 @@ async function gatherStoreSummaries(args: { backend: MemoryBackend; stores: Reso
       summaries.push([
         `Store ${store.key} (${store.kind})`,
         "Index:",
-        index?.trim() || "(empty)",
+        sanitizeMemoryTextForModelPrompt(index?.trim() || "(empty)"),
         "Active memory bodies:",
         memoryBodies.join("\n\n") || "(none)",
       ].join("\n"));
@@ -493,7 +493,7 @@ function buildStalenessPrompt(args: { storeKey: string; fileName: string; reason
     `File: ${args.fileName}`,
     `Archive reason: ${args.reason}`,
     "Memory body:",
-    args.memoryText,
+    sanitizeMemoryTextForModelPrompt(args.memoryText),
   ].join("\n");
 }
 

@@ -110,6 +110,7 @@ const modelStores: ResolvedStorePaths = {
   sharedPortable: false,
 };
 await backend.writeText(join(modelStore, "old.md"), `---\nname: old\ndescription: Old memory\nmetadata: {}\n---\nOld body.\n`);
+await backend.writeText(join(modelStore, "secret-existing.md"), `---\nname: secret-existing\ndescription: Secret existing memory\nmetadata: {}\n---\nPublic context remains.\napi_key=super-secret-existing-value\n`);
 const currentTranscriptDir = join(root, "transcripts", "current-session");
 const otherTranscriptDir = join(root, "transcripts", "other-session");
 mkdirSync(currentTranscriptDir, { recursive: true });
@@ -142,6 +143,9 @@ assert.equal(modelDream.source, "llm");
 assert.equal(modelDream.usedModelRef, "test/model");
 assert.equal(prompts[0].includes("Store summaries"), true);
 assert.equal(prompts[0].includes("Old body."), true);
+assert.equal(prompts[0].includes("Public context remains."), true);
+assert.equal(prompts[0].includes("super-secret-existing-value"), false);
+assert.equal(prompts[0].includes("[REDACTED_SECRET]"), true);
 assert.equal(prompts[0].includes("durable current-session context"), true);
 assert.equal(prompts[0].includes("current-tool-result-secret"), false);
 assert.equal(prompts[0].includes("[redacted toolResult output]"), true);
@@ -291,7 +295,7 @@ const verifiedArchiveStores: ResolvedStorePaths = {
   personalLocal: join(root, "verified-archive", "local"),
   sharedPortable: false,
 };
-await backend.writeText(join(verifiedArchiveStore, "keep.md"), `---\nname: keep\ndescription: Keep memory\nmetadata: {}\n---\nStill valid body.\n`);
+await backend.writeText(join(verifiedArchiveStore, "keep.md"), `---\nname: keep\ndescription: Keep memory\nmetadata: {}\n---\nStill valid body.\npassword is dream-staleness-secret\n`);
 const stalenessPrompts: string[] = [];
 const verifiedArchiveDream = await runDreamMaintenance({
   backend,
@@ -305,6 +309,8 @@ const verifiedArchiveDream = await runDreamMaintenance({
   },
 });
 assert.equal(stalenessPrompts[0].includes("Still valid body."), true);
+assert.equal(stalenessPrompts[0].includes("dream-staleness-secret"), false);
+assert.equal(stalenessPrompts[0].includes("[REDACTED_SECRET]"), true);
 assert.equal(await backend.readText(join(verifiedArchiveStore, "keep.md")) !== null, true);
 assert.equal(verifiedArchiveDream.warnings.some((warning) => warning.includes("planned archive rejected by stalenessVerification")), true);
 

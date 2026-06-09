@@ -6,6 +6,7 @@ import { listActiveStores, type ResolvedStorePaths } from "./stores.ts";
 import { touchStoreMaintenance } from "./store-metadata.ts";
 import { withStoreMutationLock } from "./store-lock.ts";
 import type { StalenessVerifier } from "./dream.ts";
+import { sanitizeMemoryTextForModelPrompt } from "./persistence.ts";
 
 export interface ReindexStoreResult {
   entriesWritten: number;
@@ -270,7 +271,7 @@ function buildDuplicateStalenessPrompt(args: { storeKey?: MemoryStoreKey; fileNa
     `Duplicate candidate to archive: ${args.fileName}`,
     `Kept duplicate title file: ${args.keptFileName}`,
     "Memory body:",
-    args.memoryText,
+    sanitizeMemoryTextForModelPrompt(args.memoryText),
   ].join("\n");
 }
 

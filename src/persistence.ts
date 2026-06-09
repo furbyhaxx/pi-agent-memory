@@ -414,24 +414,6 @@ async function applyPersistenceDecisionsUnlocked(args: {
         body: candidate.body,
       };
 
-      if (superseded && superseded.fileName !== candidate.fileName) {
-        try {
-          const archived = await archiveSupersededMemory({
-            backend: args.backend,
-            storeDir: args.storeDir,
-            fileName: superseded.fileName,
-            archiveStamp: args.archiveStamp,
-          });
-          if (!archived.ok) warnings.push(`${superseded.fileName}: superseded memory file is missing; removed stale MEMORY.md entry`);
-          byFile.delete(superseded.fileName);
-          deleteTitleMappingForFile(byTitle, superseded.title, superseded.fileName);
-        } catch (error) {
-          warnings.push(`${superseded.fileName}: failed to archive superseded memory; skipped candidate ${candidate.fileName}: ${error instanceof Error ? error.message : String(error)}`);
-          skipped++;
-          continue;
-        }
-      }
-
       const previousSameFileTitle = byFile.get(candidate.fileName)?.title;
       try {
         await args.backend.writeText(memoryPath, renderMemoryFile(record));
@@ -451,6 +433,22 @@ async function applyPersistenceDecisionsUnlocked(args: {
       }
       byFile.set(candidate.fileName, indexEntry);
       byTitle.set(candidate.title, indexEntry);
+
+      if (superseded && superseded.fileName !== candidate.fileName) {
+        try {
+          const archived = await archiveSupersededMemory({
+            backend: args.backend,
+            storeDir: args.storeDir,
+            fileName: superseded.fileName,
+            archiveStamp: args.archiveStamp,
+          });
+          if (!archived.ok) warnings.push(`${superseded.fileName}: superseded memory file is missing; removed stale MEMORY.md entry`);
+          byFile.delete(superseded.fileName);
+          deleteTitleMappingForFile(byTitle, superseded.title, superseded.fileName);
+        } catch (error) {
+          warnings.push(`${superseded.fileName}: failed to archive superseded memory after writing ${candidate.fileName}; both memories remain active: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
 
       if (existing !== null) updated++;
       else created++;
@@ -839,6 +837,12 @@ async function readOptionalText(backend: MemoryBackend, path: string): Promise<s
   } catch {
     return null;
   }
+}
+
+export function sanitizeMemoryTextForModelPrompt(text: string): string {
+  const redacted = redactSecrets(text);
+  if (looksSecret(text) && redacted === text) return "[redacted sensitive memory body]";
+  return redacted;
 }
 
 function redactSecrets(text: string): string {

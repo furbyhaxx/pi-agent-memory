@@ -387,6 +387,44 @@ assert.equal(indexWriteDegradeResult.warnings?.some((warning) => warning.include
 assert.equal(await backend.readText(join(indexWriteDegradeStore, "index-fails.md")) !== null, true);
 assert.equal(await backend.readText(join(indexWriteDegradeStore, "MEMORY.md")), null);
 
+const supersessionWriteFailureStore = join(root, "supersession-write-failure");
+await backend.writeText(join(supersessionWriteFailureStore, "old.md"), "old body\n");
+await backend.writeText(join(supersessionWriteFailureStore, "MEMORY.md"), "- [Write failure conflict](old.md) — old hook\n");
+let supersessionWriteFailureArchiveAttempts = 0;
+const supersessionWriteFailureBackend = {
+  ...backend,
+  async writeText(path: string, contents: string) {
+    if (path.endsWith("new.md")) throw new Error("replacement write failed");
+    return backend.writeText(path, contents);
+  },
+  async archiveFile(args: { storeDir: string; fileName: string; archiveStamp: string }) {
+    supersessionWriteFailureArchiveAttempts++;
+    return backend.archiveFile(args);
+  },
+};
+const supersessionWriteFailureResult = await applyPersistenceDecisions({
+  backend: supersessionWriteFailureBackend,
+  storeDir: supersessionWriteFailureStore,
+  archiveStamp: "2026-06-09T12-02-56Z",
+  candidates: [
+    {
+      fileName: "new.md",
+      title: "Write failure conflict",
+      description: "new hook",
+      body: "New body should not remove the old memory when writing fails.",
+      metadata: { type: "reference", scope: "personal", portability: "shared" },
+      confidence: 0.95,
+    },
+  ],
+});
+assert.equal(supersessionWriteFailureResult.created, 0);
+assert.equal(supersessionWriteFailureResult.skipped, 1);
+assert.equal(supersessionWriteFailureResult.warnings?.some((warning) => warning.includes("new.md: failed to write memory")), true);
+assert.equal(supersessionWriteFailureArchiveAttempts, 0);
+assert.equal(await backend.readText(join(supersessionWriteFailureStore, "old.md")) !== null, true);
+assert.equal(await backend.readText(join(supersessionWriteFailureStore, "new.md")), null);
+assert.equal((await backend.readText(join(supersessionWriteFailureStore, "MEMORY.md")))?.includes("old.md"), true);
+
 const archiveDegradeStore = join(root, "archive-degrade");
 await backend.writeText(join(archiveDegradeStore, "old.md"), "old body\n");
 await backend.writeText(join(archiveDegradeStore, "MEMORY.md"), "- [Archive conflict](old.md) — old hook\n");
@@ -405,18 +443,20 @@ const archiveDegradeResult = await applyPersistenceDecisions({
       fileName: "new.md",
       title: "Archive conflict",
       description: "new hook",
-      body: "New body should not be written when archive fails.",
+      body: "New body should still be written when archive fails.",
       metadata: { type: "reference", scope: "personal", portability: "shared" },
       confidence: 0.95,
     },
   ],
 });
-assert.equal(archiveDegradeResult.created, 0);
-assert.equal(archiveDegradeResult.skipped, 1);
-assert.equal(archiveDegradeResult.warnings?.some((warning) => warning.includes("old.md: failed to archive superseded memory")), true);
+assert.equal(archiveDegradeResult.created, 1);
+assert.equal(archiveDegradeResult.skipped, 0);
+assert.equal(archiveDegradeResult.warnings?.some((warning) => warning.includes("old.md: failed to archive superseded memory after writing new.md")), true);
 assert.equal(await backend.readText(join(archiveDegradeStore, "old.md")) !== null, true);
-assert.equal(await backend.readText(join(archiveDegradeStore, "new.md")), null);
-assert.equal((await backend.readText(join(archiveDegradeStore, "MEMORY.md")))?.includes("old.md"), true);
+assert.equal(await backend.readText(join(archiveDegradeStore, "new.md")) !== null, true);
+const archiveDegradeIndex = await backend.readText(join(archiveDegradeStore, "MEMORY.md"));
+assert.equal(archiveDegradeIndex?.includes("old.md"), true);
+assert.equal(archiveDegradeIndex?.includes("new.md"), true);
 
 const staleLockStore = join(root, "stale-lock");
 const staleLockDir = join(staleLockStore, ".pi-agent-memory.lock");

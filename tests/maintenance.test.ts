@@ -76,7 +76,7 @@ assert.equal(repairedIndex?.includes("stale.md"), false);
 
 const verifiedPruneStore = join(root, "verified-prune", "personal");
 await backend.writeText(join(verifiedPruneStore, "a-first.md"), `---\nname: a-first\ndescription: Verified duplicate\nmetadata: {}\n---\nKeep this one.\n`);
-await backend.writeText(join(verifiedPruneStore, "b-second.md"), `---\nname: b-second\ndescription: Verified duplicate\nmetadata: {}\n---\nDo not archive this one.\n`);
+await backend.writeText(join(verifiedPruneStore, "b-second.md"), `---\nname: b-second\ndescription: Verified duplicate\nmetadata: {}\n---\nDo not archive this one.\npassword is maintenance-staleness-secret\n`);
 const stalenessPrompts: string[] = [];
 const verifiedPruned = await pruneActiveStores({
   backend,
@@ -93,6 +93,8 @@ const verifiedPruned = await pruneActiveStores({
   },
 });
 assert.equal(stalenessPrompts[0].includes("Do not archive this one."), true);
+assert.equal(stalenessPrompts[0].includes("maintenance-staleness-secret"), false);
+assert.equal(stalenessPrompts[0].includes("[REDACTED_SECRET]"), true);
 assert.equal(await backend.readText(join(verifiedPruneStore, "b-second.md")) !== null, true);
 assert.equal(verifiedPruned.results.find((result) => result.storeKey === "personalShared")?.warnings.some((warning) => warning.includes("duplicate archive rejected by stalenessVerification")), true);
 
