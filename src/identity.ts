@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 
 export function normalizeGitRemote(input: string): string | null {
   const trimmed = input.trim();
@@ -11,7 +11,13 @@ export function normalizeGitRemote(input: string): string | null {
 }
 
 export function resolveHostId(args: { configuredHostId?: string; hostname: string }): string {
-  return slugify(args.configuredHostId || args.hostname || "unknown-host");
+  return slugify(args.configuredHostId || args.hostname || "unknown-host", "unknown-host");
+}
+
+export function resolveProjectFingerprint(args: { normalizedRemote?: string | null; cwd: string }): string {
+  const normalizedRemote = args.normalizedRemote?.trim();
+  if (normalizedRemote) return normalizedRemote;
+  return `cwd:${resolve(args.cwd)}`;
 }
 
 export function resolveStableProjectId(args: {
@@ -22,10 +28,11 @@ export function resolveStableProjectId(args: {
   const registry = loadRegistry(args.registryPath);
   const existing = registry[args.fingerprint];
   if (existing) return existing;
-  registry[args.fingerprint] = slugify(args.suggestedId);
+  const projectId = resolveUniqueProjectId(registry, slugify(args.suggestedId, "project"));
+  registry[args.fingerprint] = projectId;
   mkdirSync(dirname(args.registryPath), { recursive: true });
   writeFileSync(args.registryPath, `${JSON.stringify(registry, null, 2)}\n`);
-  return registry[args.fingerprint];
+  return projectId;
 }
 
 function loadRegistry(path: string): Record<string, string> {
@@ -33,10 +40,20 @@ function loadRegistry(path: string): Record<string, string> {
   return JSON.parse(readFileSync(path, "utf8")) as Record<string, string>;
 }
 
-function slugify(value: string): string {
-  return value
+function resolveUniqueProjectId(registry: Record<string, string>, suggestedId: string): string {
+  const usedIds = new Set(Object.values(registry));
+  if (!usedIds.has(suggestedId)) return suggestedId;
+
+  let suffix = 2;
+  while (usedIds.has(`${suggestedId}-${suffix}`)) suffix += 1;
+  return `${suggestedId}-${suffix}`;
+}
+
+function slugify(value: string, fallback: string): string {
+  const slug = value
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .replace(/--+/g, "-");
+  return slug || fallback;
 }
