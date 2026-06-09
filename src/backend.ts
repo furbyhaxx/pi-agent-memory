@@ -12,10 +12,14 @@ function isMissingPathError(error: unknown): boolean {
   return error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR");
 }
 
-function assertSafeArchiveFileName(fileName: string): void {
-  if (fileName.length === 0 || fileName === "." || fileName === ".." || posix.basename(fileName) !== fileName || win32.basename(fileName) !== fileName) {
-    throw new Error(`Invalid archive fileName: ${fileName}`);
+function assertSafeArchivePathComponent(componentName: string, value: string): void {
+  if (value.length === 0 || value === "." || value === ".." || value.includes("\0") || posix.basename(value) !== value || win32.basename(value) !== value) {
+    throw new Error(`Invalid archive ${componentName}: ${value}`);
   }
+}
+
+function assertSafeArchiveFileName(fileName: string): void {
+  assertSafeArchivePathComponent("fileName", fileName);
 }
 
 export function createFsMemoryBackend(): MemoryBackend {
@@ -46,6 +50,7 @@ export function createFsMemoryBackend(): MemoryBackend {
     },
     async archiveFile({ storeDir, fileName, archiveStamp }) {
       assertSafeArchiveFileName(fileName);
+      assertSafeArchivePathComponent("archiveStamp", archiveStamp);
       const archiveDir = join(storeDir, ".archive");
       await mkdir(archiveDir, { recursive: true });
       const archiveName = `${fileName.replace(/\.md$/, "")}__${archiveStamp}.md`;

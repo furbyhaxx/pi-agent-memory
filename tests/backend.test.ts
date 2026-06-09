@@ -44,6 +44,30 @@ await assert.rejects(
   }),
   /Invalid archive fileName/,
 );
+await assert.rejects(
+  () => backend.archiveFile({
+    storeDir: join(root, "personal"),
+    fileName: "seed.md",
+    archiveStamp: "../escape",
+  }),
+  /Invalid archive archiveStamp/,
+);
+await assert.rejects(
+  () => backend.archiveFile({
+    storeDir: join(root, "personal"),
+    fileName: "seed.md",
+    archiveStamp: "nested/stamp",
+  }),
+  /Invalid archive archiveStamp/,
+);
+await assert.rejects(
+  () => backend.archiveFile({
+    storeDir: join(root, "personal"),
+    fileName: "seed.md",
+    archiveStamp: "nested\\stamp",
+  }),
+  /Invalid archive archiveStamp/,
+);
 
 await backend.archiveFile({
   storeDir: join(root, "personal"),
