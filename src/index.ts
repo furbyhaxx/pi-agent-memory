@@ -13,7 +13,7 @@ import { buildRecallDebugSnapshot, renderRecallReminder, selectRecallCandidates,
 import { resolveStorePaths, type ResolvedStorePaths } from "./stores.ts";
 import type { PiAgentMemoryConfig } from "./types.ts";
 
-interface CurrentRuntime {
+export interface CurrentRuntime {
   config: PiAgentMemoryConfig;
   stores: ResolvedStorePaths;
   recallIndexEntries: LoadedRecallIndexEntry[];
@@ -95,7 +95,7 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
       sharedPortable: stores.sharedPortable,
       configSources: configResult.sources,
       activeStorePaths: toActiveStorePaths(stores),
-      loadedRecallEntryCounts: loadedIndex.counts,
+      indexedRecallEntryCounts: loadedIndex.counts,
       recallWarnings: loadedIndex.warnings,
       recall: configResult.config.memory.recall,
       dream: configResult.config.memory.dream,
@@ -109,27 +109,16 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
 
   pi.on("before_agent_start", async (event, _ctx) => {
     if (!currentRuntime) return undefined;
-    const recall = currentRuntime.config.memory.recall;
-    const selection = await selectRecallCandidates({
+    const prepared = await prepareRecallRuntimeInjection({
+      currentRuntime,
+      backend,
+      engine,
       userPrompt: event.prompt,
-      entries: currentRuntime.recallIndexEntries,
-      maxCandidates: recall.maxCandidates,
-      maxInjected: recall.maxInjected,
     });
-    const loaded = await loadSelectedRecallEntriesFromStores(selection.selected, backend);
-    engine.updateLoadedRecallEntries(loaded.entries);
-    const warnings = [...currentRuntime.recallWarnings, ...loaded.warnings];
-    engine.updateRecallIndexEntries(currentRuntime.recallIndexEntries, countIndexEntries(currentRuntime.recallIndexEntries), warnings);
-    const reminder = renderRecallReminder(loaded.entries, recall.maxReminderChars).trim();
-    engine.noteRecallDebug(buildRecallDebugSnapshot({
-      userPrompt: event.prompt,
-      shortlist: selection.shortlist,
-      selected: loaded.entries,
-      reminder,
-    }));
-    if (!reminder) return undefined;
+    currentRuntime = prepared.currentRuntime;
+    if (!prepared.reminder) return undefined;
     return {
-      systemPrompt: `${event.systemPrompt}\n\n<memory-runtime>\n${reminder}\n</memory-runtime>`,
+      systemPrompt: `${event.systemPrompt}\n\n<memory-runtime>\n${prepared.reminder}\n</memory-runtime>`,
     };
   });
 }
@@ -194,13 +183,45 @@ function toActiveStorePaths(stores: ResolvedStorePaths): Partial<Record<MemorySt
   };
 }
 
+export async function prepareRecallRuntimeInjection(args: {
+  currentRuntime: CurrentRuntime;
+  backend: MemoryBackend;
+  engine?: MemoryEngine;
+  userPrompt: string;
+}): Promise<{ currentRuntime: CurrentRuntime; reminder: string }> {
+  const loadedIndex = await loadRecallIndexFromStores(args.currentRuntime.stores, args.backend);
+  const currentRuntime: CurrentRuntime = {
+    ...args.currentRuntime,
+    recallIndexEntries: loadedIndex.entries,
+    recallWarnings: loadedIndex.warnings,
+  };
+  const recall = currentRuntime.config.memory.recall;
+  const selection = await selectRecallCandidates({
+    userPrompt: args.userPrompt,
+    entries: currentRuntime.recallIndexEntries,
+    maxCandidates: recall.maxCandidates,
+    maxInjected: recall.maxInjected,
+  });
+  const loaded = await loadSelectedRecallEntriesFromStores(selection.selected, args.backend);
+  args.engine?.updateLoadedRecallEntries(loaded.entries);
+  args.engine?.updateRecallIndexEntries(loadedIndex.entries, loadedIndex.counts, [...loadedIndex.warnings, ...loaded.warnings]);
+  const reminder = renderRecallReminder(loaded.entries, recall.maxReminderChars).trim();
+  args.engine?.noteRecallDebug(buildRecallDebugSnapshot({
+    userPrompt: args.userPrompt,
+    shortlist: selection.shortlist,
+    selected: loaded.entries,
+    reminder,
+  }));
+  return { currentRuntime, reminder };
+}
+
 export async function loadRecallIndexFromStores(stores: ResolvedStorePaths, backend: MemoryBackend): Promise<LoadedRecallIndex> {
   const entries: LoadedRecallIndexEntry[] = [];
   const counts: Partial<Record<MemoryStoreKey, number>> = {};
   const warnings: string[] = [];
   for (const store of activeStores(stores)) {
     const indexText = await backend.readText(join(store.path, "MEMORY.md"));
-    if (!indexText) {
+    if (indexText === null) {
       counts[store.key] = 0;
       continue;
     }
@@ -239,7 +260,10 @@ export async function loadSelectedRecallEntriesFromStores(
     }
 
     const memoryText = await backend.readText(join(indexEntry.storePath, indexEntry.fileName));
-    if (!memoryText) continue;
+    if (memoryText === null) {
+      warnings.push(`${indexEntry.storeKey}/${indexEntry.fileName}: selected memory file is missing`);
+      continue;
+    }
 
     try {
       const record = parseMemoryFile(memoryText);
@@ -256,12 +280,6 @@ export async function loadSelectedRecallEntriesFromStores(
     }
   }
   return { entries, warnings };
-}
-
-function countIndexEntries(entries: LoadedRecallIndexEntry[]): Partial<Record<MemoryStoreKey, number>> {
-  const counts: Partial<Record<MemoryStoreKey, number>> = {};
-  for (const entry of entries) counts[entry.storeKey] = (counts[entry.storeKey] ?? 0) + 1;
-  return counts;
 }
 
 function activeStores(stores: ResolvedStorePaths): Array<{ key: MemoryStoreKey; path: string; kind: RecallIndexEntry["storeKind"] }> {

@@ -53,7 +53,14 @@ assert.deepEqual(tolerantIndex.entries, [
   },
 ]);
 assert.equal(tolerantIndex.warnings.length, 4);
-assert.equal(parseMemoryIndex(`not valid\n- [Good](good-memory.md) — safe hook\n`).length, 1);
+assert.throws(
+  () => parseMemoryIndex(`not valid\n- [Good](good-memory.md) — safe hook\n`),
+  /Invalid MEMORY\.md line 1: Invalid MEMORY\.md line format: not valid/,
+);
+assert.throws(
+  () => parseMemoryIndex(`- [Traversal](../evil.md) — path traversal\n`),
+  /Invalid MEMORY\.md line 1: Invalid memory file link target: \.\.\/evil\.md/,
+);
 assert.equal(isSafeMemoryFileName("good-memory.md"), true);
 assert.equal(isSafeMemoryFileName("../evil.md"), false);
 assert.equal(isSafeMemoryFileName("..\\evil.md"), false);

@@ -36,7 +36,7 @@ engine.noteRuntimeState({
     projectShared: "/tmp/agent/pi-agent-memory/shared-fallback/projects/pi-agent-memory-main",
     projectLocal: "/tmp/agent/pi-agent-memory/hosts/host-a/projects/pi-agent-memory-main",
   },
-  loadedRecallEntryCounts: {
+  indexedRecallEntryCounts: {
     personalShared: 1,
     personalLocal: 0,
     projectShared: 2,
@@ -63,19 +63,16 @@ engine.noteRuntimeState({
   },
   lastDreamAt: undefined,
 });
-engine.updateLoadedRecallEntries(
-  [
-    {
-      storeKind: "shared",
-      title: "Short commits",
-      fileName: "prefer-short-commit-messages.md",
-      hook: "keep commit messages concise",
-      description: "User prefers short commit messages",
-      body: "Keep commit messages short and concrete.",
-    },
-  ],
-  { personalShared: 1 },
-);
+engine.updateLoadedRecallEntries([
+  {
+    storeKind: "shared",
+    title: "Short commits",
+    fileName: "prefer-short-commit-messages.md",
+    hook: "keep commit messages concise",
+    description: "User prefers short commit messages",
+    body: "Keep commit messages short and concrete.",
+  },
+]);
 engine.noteRecallDebug({
   prompt: "write a short commit message",
   shortlist: [{ fileName: "prefer-short-commit-messages.md", score: 6 }],
@@ -84,7 +81,9 @@ engine.noteRecallDebug({
 });
 
 assert.equal(engine.renderStatusReport().includes("host-a"), true);
-assert.equal(engine.renderStatusReport().includes("loadedRecallEntries: 1"), true);
+assert.equal(engine.renderStatusReport().includes("indexedRecallEntries: 3"), true);
+assert.equal(engine.renderStatusReport().includes("selectedRecallBodies: 1"), true);
+assert.equal(engine.renderStatusReport().includes("indexed recall entries"), true);
 assert.equal(engine.renderRecallDebugReport().includes("prefer-short-commit-messages.md"), true);
 assert.equal(engine.renderProjectIdReport().includes("github.com/furbyhaxx/pi-agent-memory"), true);
 assert.equal(engine.renderModelsReport().includes("recallSelection: anthropic/claude-sonnet-4"), true);

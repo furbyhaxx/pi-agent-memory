@@ -47,7 +47,16 @@ export function renderMemoryFile(record: MemoryRecord): string {
 }
 
 export function parseMemoryIndex(contents: string): MemoryIndexEntry[] {
-  return parseMemoryIndexWithWarnings(contents).entries;
+  const entries: MemoryIndexEntry[] = [];
+  contents.split(/\r?\n/).forEach((rawLine, index) => {
+    const line = rawLine.trim();
+    if (!line) return;
+    const lineNumber = index + 1;
+    const parsed = parseMemoryIndexLine(line);
+    if ("reason" in parsed) throw new Error(`Invalid MEMORY.md line ${lineNumber}: ${parsed.reason}: ${line}`);
+    entries.push(parsed.entry);
+  });
+  return entries;
 }
 
 export function parseMemoryIndexWithWarnings(contents: string): ParsedMemoryIndex {
@@ -57,25 +66,30 @@ export function parseMemoryIndexWithWarnings(contents: string): ParsedMemoryInde
     const line = rawLine.trim();
     if (!line) return;
     const lineNumber = index + 1;
-    const match = line.match(/^- \[(.+?)\]\((.+?)\) — (.+)$/);
-    if (!match) {
-      warnings.push({ lineNumber, line, reason: "Invalid MEMORY.md line format" });
+    const parsed = parseMemoryIndexLine(line);
+    if ("reason" in parsed) {
+      warnings.push({ lineNumber, line, reason: parsed.reason });
       return;
     }
+    entries.push(parsed.entry);
+  });
+  return { entries, warnings };
+}
 
-    const fileName = match[2];
-    if (!isSafeMemoryFileName(fileName)) {
-      warnings.push({ lineNumber, line, reason: `Invalid memory file link target: ${fileName}` });
-      return;
-    }
+function parseMemoryIndexLine(line: string): { entry: MemoryIndexEntry } | { reason: string } {
+  const match = line.match(/^- \[(.+?)\]\((.+?)\) — (.+)$/);
+  if (!match) return { reason: "Invalid MEMORY.md line format" };
 
-    entries.push({
+  const fileName = match[2];
+  if (!isSafeMemoryFileName(fileName)) return { reason: `Invalid memory file link target: ${fileName}` };
+
+  return {
+    entry: {
       title: match[1],
       fileName,
       hook: match[3],
-    });
-  });
-  return { entries, warnings };
+    },
+  };
 }
 
 export function isSafeMemoryFileName(fileName: string): boolean {

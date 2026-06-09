@@ -12,7 +12,7 @@ export interface MemoryRuntimeState {
   sharedPortable: boolean;
   configSources: string[];
   activeStorePaths: Partial<Record<MemoryStoreKey, string>>;
-  loadedRecallEntryCounts: Partial<Record<MemoryStoreKey, number>>;
+  indexedRecallEntryCounts: Partial<Record<MemoryStoreKey, number>>;
   recallWarnings: string[];
   recall: MemoryRecallConfig;
   dream: MemoryDreamConfig;
@@ -40,20 +40,14 @@ export class MemoryEngine {
     if (this.runtimeState) {
       this.runtimeState = {
         ...this.runtimeState,
-        loadedRecallEntryCounts: { ...counts },
+        indexedRecallEntryCounts: { ...counts },
         recallWarnings: [...warnings],
       };
     }
   }
 
-  updateLoadedRecallEntries(entries: RecallEntry[], counts?: Partial<Record<MemoryStoreKey, number>>): void {
+  updateLoadedRecallEntries(entries: RecallEntry[]): void {
     this.recallEntries = [...entries];
-    if (this.runtimeState && counts) {
-      this.runtimeState = {
-        ...this.runtimeState,
-        loadedRecallEntryCounts: { ...counts },
-      };
-    }
   }
 
   getRecallIndexEntries(): RecallIndexEntry[] {
@@ -115,7 +109,8 @@ export class MemoryEngine {
       `- projectId: ${this.runtimeState.projectId}`,
       `- projectMemory: ${this.runtimeState.projectTrusted ? "enabled" : "disabled (project trust not granted by pi-agent-memory)"}`,
       `- sharedPortable: ${this.runtimeState.sharedPortable}`,
-      `- loadedRecallEntries: ${sumCounts(this.runtimeState.loadedRecallEntryCounts)}`,
+      `- indexedRecallEntries: ${sumCounts(this.runtimeState.indexedRecallEntryCounts)}`,
+      `- selectedRecallBodies: ${this.recallEntries.length}`,
       `- recallWarnings: ${this.runtimeState.recallWarnings.length}`,
       "- activeStores:",
       ...formatStoreLines(this.runtimeState),
@@ -130,8 +125,8 @@ export class MemoryEngine {
       JSON.stringify(
         {
           runtime: this.runtimeState ?? null,
-          recallIndexEntriesLoaded: this.recallIndexEntries.length,
-          recallEntriesLoaded: this.recallEntries.length,
+          indexedRecallEntriesLoaded: this.recallIndexEntries.length,
+          selectedRecallBodiesLoaded: this.recallEntries.length,
           recallDebugAvailable: Boolean(this.lastRecallDebug),
         },
         null,
@@ -194,11 +189,13 @@ export class MemoryEngine {
   }
 
   private renderSearchReport(): string {
-    const loaded = this.recallEntries.length;
+    const indexed = this.recallIndexEntries.length || sumCounts(this.runtimeState?.indexedRecallEntryCounts ?? {});
+    const selectedBodies = this.recallEntries.length;
     return [
       "pi-agent-memory search",
       "Search is not implemented as a mutating or interactive action yet.",
-      `Loaded recall entries available to automatic recall: ${loaded}`,
+      `Indexed recall entries available to automatic recall: ${indexed}`,
+      `Selected recall bodies loaded from the last recall: ${selectedBodies}`,
       "No search was executed and no files were changed.",
     ].join("\n");
   }
@@ -208,7 +205,7 @@ export class MemoryEngine {
       `pi-agent-memory ${action}`,
       `Manual ${action} is not wired to mutate stores yet.`,
       "This command is currently report-only; no files were changed.",
-      `Runtime loaded recall entries: ${this.recallEntries.length}`,
+      `Selected recall bodies loaded from the last recall: ${this.recallEntries.length}`,
     ].join("\n");
   }
 }
@@ -220,6 +217,6 @@ function sumCounts(counts: Partial<Record<MemoryStoreKey, number>>): number {
 function formatStoreLines(state: MemoryRuntimeState): string[] {
   const lines = (Object.entries(state.activeStorePaths) as Array<[MemoryStoreKey, string | undefined]>)
     .filter((entry): entry is [MemoryStoreKey, string] => Boolean(entry[1]))
-    .map(([key, path]) => `  - ${key}: ${path} (${state.loadedRecallEntryCounts[key] ?? 0} entries)`);
+    .map(([key, path]) => `  - ${key}: ${path} (${state.indexedRecallEntryCounts[key] ?? 0} indexed recall entries)`);
   return lines.length > 0 ? lines : ["  - (none)"];
 }

@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import type { MemoryBackend } from "../src/backend.ts";
+import { DEFAULT_MEMORY_CONFIG } from "../src/config.ts";
+import { MemoryEngine } from "../src/engine.ts";
 import {
   loadRecallIndexFromStores,
   loadSelectedRecallEntriesFromStores,
+  prepareRecallRuntimeInjection,
   type LoadedRecallIndexEntry,
 } from "../src/index.ts";
 import type { ResolvedStorePaths } from "../src/stores.ts";
@@ -72,6 +75,14 @@ assert.equal(reads.includes(join(personalShared, "short-commits.md")), true);
 assert.equal(reads.includes(join(personalShared, "unused.md")), false);
 assert.equal(reads.includes(join("/tmp/pi-agent-memory-runtime", "outside.md")), false);
 
+const missingSelected: LoadedRecallIndexEntry = {
+  ...loadedIndex.entries[0],
+  fileName: "missing.md",
+};
+const missingLoad = await loadSelectedRecallEntriesFromStores([missingSelected], backend);
+assert.equal(missingLoad.entries.length, 0);
+assert.deepEqual(missingLoad.warnings, ["personalShared/missing.md: selected memory file is missing"]);
+
 const readsBeforeDirectMaliciousLoad = reads.length;
 const maliciousSelected: LoadedRecallIndexEntry = {
   ...loadedIndex.entries[0],
@@ -82,5 +93,30 @@ assert.equal(maliciousLoad.entries.length, 0);
 assert.equal(maliciousLoad.warnings.length, 1);
 assert.equal(reads.length, readsBeforeDirectMaliciousLoad);
 assert.equal(reads.includes(join("/tmp/pi-agent-memory-runtime", "outside.md")), false);
+
+files.set(
+  join(personalShared, "MEMORY.md"),
+  `- [Fresh runtime](fresh-runtime.md) — fresh runtime recall`,
+);
+files.set(
+  join(personalShared, "fresh-runtime.md"),
+  `---\nname: fresh-runtime\ndescription: Fresh runtime recall\nmetadata: {}\n---\nFresh runtime body loaded after index reload.`,
+);
+const engine = new MemoryEngine();
+const prepared = await prepareRecallRuntimeInjection({
+  currentRuntime: {
+    config: DEFAULT_MEMORY_CONFIG,
+    stores,
+    recallIndexEntries: loadedIndex.entries,
+    recallWarnings: loadedIndex.warnings,
+  },
+  backend,
+  engine,
+  userPrompt: "use fresh runtime recall",
+});
+assert.equal(prepared.currentRuntime.recallIndexEntries.some((entry) => entry.fileName === "fresh-runtime.md"), true);
+assert.equal(prepared.reminder.includes("Fresh runtime body loaded after index reload."), true);
+assert.equal(engine.getRecallIndexEntries().some((entry) => entry.fileName === "fresh-runtime.md"), true);
+assert.equal(engine.getRecallEntries().some((entry) => entry.fileName === "fresh-runtime.md"), true);
 
 console.log("runtime recall tests passed");
