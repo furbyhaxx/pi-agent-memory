@@ -33,7 +33,7 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test:unit": "tsx tests/package.test.ts && tsx tests/config.test.ts && tsx tests/model-router.test.ts && tsx tests/identity.test.ts && tsx tests/stores.test.ts",
+    "test:unit": "tsx tests/package.test.ts && tsx tests/config.test.ts && tsx tests/model-router.test.ts && tsx tests/identity.test.ts && tsx tests/stores.test.ts && tsx tests/memory-files.test.ts && tsx tests/backend.test.ts",
     "test": "npm run typecheck && npm run test:unit",
     "build": "npm run typecheck"
   },
@@ -75,5 +75,8 @@
     "tsx": "^4.22.3",
     "typebox": "^1.1.38",
     "typescript": "^6.0.3"
+  },
+  "dependencies": {
+    "gray-matter": "^4.0.3"
   }
 }
