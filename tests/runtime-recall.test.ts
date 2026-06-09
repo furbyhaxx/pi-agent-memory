@@ -184,6 +184,49 @@ assert.deepEqual(modelEngine.getRecallDebug()?.selected, ["personalShared:local-
 assert.equal(modelEngine.getRuntimeState()?.modelUsage.recallSelection?.usedModelRef, "test/selection");
 assert.equal(modelEngine.getRuntimeState()?.modelUsage.recallSynthesis?.usedModelRef, "test/synthesis");
 
+files.set(join(personalShared, "MEMORY.md"), `- [Secret existing](secret-existing.md) — secret-bearing synthesis safety\n`);
+files.set(
+  join(personalShared, "secret-existing.md"),
+  `---\nname: secret-existing\ndescription: Public description with token=runtime-description-secret\nmetadata: {}\n---\nPublic context remains useful. api_key=runtime-existing-secret-value`,
+);
+let synthesisRunnerBody = "";
+const secretPrepared = await prepareRecallRuntimeInjection({
+  currentRuntime: {
+    config: {
+      memory: {
+        ...DEFAULT_MEMORY_CONFIG.memory,
+        modelChains: {
+          ...DEFAULT_MEMORY_CONFIG.memory.modelChains,
+          recallSynthesis: ["test/synthesis"],
+        },
+      },
+    },
+    stores,
+    hostId: "host-a",
+    projectId: "project-a",
+    recallIndexEntries: [],
+    recallWarnings: [],
+  },
+  backend,
+  userPrompt: "secret-bearing synthesis safety",
+  recallSynthesisRunner: async (selected) => {
+    synthesisRunnerBody = selected[0].body;
+    return { text: selected[0].body, usedModelRef: "test/synthesis", usedSessionFallback: false };
+  },
+});
+assert.equal(synthesisRunnerBody.includes("runtime-existing-secret-value"), false);
+assert.equal(synthesisRunnerBody.includes("runtime-description-secret"), false);
+assert.equal(secretPrepared.reminder.includes("runtime-existing-secret-value"), false);
+assert.equal(secretPrepared.reminder.includes("runtime-description-secret"), false);
+assert.equal(secretPrepared.reminder.includes("[REDACTED_SECRET]"), true);
+files.set(
+  join(personalShared, "MEMORY.md"),
+  [
+    `- [Short commits](short-commits.md) — keep commit messages concise`,
+    `- [Local API port](local-api-port.md) — localhost API runs on 4010`,
+  ].join("\n"),
+);
+
 const fallbackEngine = new MemoryEngine();
 fallbackEngine.noteRuntimeState({
   cwd: "/repo",

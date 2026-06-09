@@ -13,7 +13,7 @@ import { isSafeMemoryFileName, parseMemoryFile, parseMemoryIndexWithWarnings } f
 import { pruneActiveStores, reindexActiveStores, renderPruneReport, renderReindexReport } from "./maintenance.ts";
 import { exchangeTextFromMessages, persistExchangeMemories, runMergeDecisionWithModelRouter, runSaveExtractionWithModelRouter } from "./persistence.ts";
 import { escapeMemoryRuntimeText } from "./prompt-safety.ts";
-import { buildRecallDebugSnapshot, enforceMaxReminderChars, recallMemoryKey, renderRecallReminder, runRecallSelectionWithModelRouter, runRecallSynthesisWithModelRouter, selectRecallCandidates, type RecallEntry, type RecallIndexEntry } from "./recall.ts";
+import { buildRecallDebugSnapshot, enforceMaxReminderChars, recallMemoryKey, renderRecallReminder, runRecallSelectionWithModelRouter, runRecallSynthesisWithModelRouter, sanitizeRecallEntriesForPrompt, selectRecallCandidates, type RecallEntry, type RecallIndexEntry } from "./recall.ts";
 import { listActiveStores, resolveStorePaths, type ResolvedStorePaths } from "./stores.ts";
 import { renderMemorySearchReport, searchMemoryStores } from "./search.ts";
 import { incrementStoreSessionCount, readStoreMetadata, type StoreMetadata } from "./store-metadata.ts";
@@ -503,7 +503,7 @@ export async function prepareRecallRuntimeInjection(args: {
     : undefined);
   if (synthesisRunner && loaded.entries.length > 0) {
     try {
-      const synthesized = await synthesisRunner(loaded.entries);
+      const synthesized = await synthesisRunner(sanitizeRecallEntriesForPrompt(loaded.entries));
       reminder = enforceMaxReminderChars(synthesized.text, recall.maxReminderChars).trim();
       args.engine?.noteModelUsage("recallSynthesis", {
         usedModelRef: synthesized.usedModelRef,

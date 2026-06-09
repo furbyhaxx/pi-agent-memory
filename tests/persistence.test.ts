@@ -626,6 +626,36 @@ await extractPersistenceCandidates({
 assert.equal(extractorPrompt.includes("tool-secret"), false);
 assert.equal(extractorPrompt.includes("[redacted tool output]"), true);
 
+await backend.writeText(join(storeDir, "same-title-new.md"), `---\nname: same-title-new\ndescription: Existing same-file\nmetadata: {}\n---\nSame-file public context. token=same-file-existing-secret\n`);
+await backend.writeText(join(storeDir, "same-title-old.md"), `---\nname: same-title-old\ndescription: Existing superseded\nmetadata: {}\n---\nSuperseded public context. password is superseded-existing-secret\n`);
+await backend.writeText(join(storeDir, "MEMORY.md"), "- [Same title](same-title-old.md) — Existing superseded\n");
+let mergeDecisionPrompt = "";
+const redactedMergePromptResult = await applyPersistenceDecisions({
+  backend,
+  storeDir,
+  archiveStamp: "2026-06-09T12-04-00Z",
+  candidates: [
+    {
+      fileName: "same-title-new.md",
+      title: "Same title",
+      description: "Safe candidate",
+      body: "Safe candidate body.",
+      metadata: { type: "reference", scope: "personal", portability: "shared" },
+      confidence: 0.95,
+    },
+  ],
+  mergeDecisionRunner: async (prompt) => {
+    mergeDecisionPrompt = prompt;
+    return JSON.stringify({ action: "skip" });
+  },
+});
+assert.equal(redactedMergePromptResult.skipped, 1);
+assert.equal(mergeDecisionPrompt.includes("same-file-existing-secret"), false);
+assert.equal(mergeDecisionPrompt.includes("superseded-existing-secret"), false);
+assert.equal(mergeDecisionPrompt.includes("[REDACTED_SECRET]"), true);
+assert.equal(mergeDecisionPrompt.includes("Same-file public context."), true);
+assert.equal(mergeDecisionPrompt.includes("Superseded public context."), true);
+
 await backend.writeText(join(storeDir, "merge-target.md"), `---\nname: merge-target\ndescription: Merge target\nmetadata: {}\n---\nOld body.\n`);
 await backend.writeText(join(storeDir, "MEMORY.md"), "- [Merge target](merge-target.md) — Merge target\n");
 const mergedWithModel = await applyPersistenceDecisions({

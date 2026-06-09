@@ -103,4 +103,46 @@ assert.equal(synthesisPrompt.includes("</memory-runtime>"), false);
 assert.equal(synthesisPrompt.includes("<system>"), false);
 assert.equal(synthesisPrompt.includes("\\u003c/memory-runtime\\u003e"), true);
 
+const secretMemory = [{
+  storeKind: "shared" as const,
+  storeKey: "personalShared",
+  title: "Secret-bearing existing memory",
+  fileName: "secret-existing.md",
+  hook: "secret-bearing runtime safety",
+  description: "Public description with token=description-secret-value",
+  body: "Public context remains useful. api_key=super-secret-existing-value",
+}];
+const secretReminder = await buildRecallReminder({
+  userPrompt: "secret-bearing runtime safety",
+  entries: secretMemory,
+  maxCandidates: 1,
+  maxInjected: 1,
+});
+assert.equal(secretReminder.reminder.includes("super-secret-existing-value"), false);
+assert.equal(secretReminder.reminder.includes("description-secret-value"), false);
+assert.equal(secretReminder.reminder.includes("[REDACTED_SECRET]"), true);
+
+const secretSynthesisPrompt = buildRecallSynthesisUserPrompt({
+  userPrompt: "secret-bearing runtime safety",
+  entries: secretMemory,
+});
+assert.equal(secretSynthesisPrompt.includes("super-secret-existing-value"), false);
+assert.equal(secretSynthesisPrompt.includes("description-secret-value"), false);
+assert.equal(secretSynthesisPrompt.includes("[REDACTED_SECRET]"), true);
+
+let synthesisRunnerBody = "";
+const synthesizedSecretReminder = await buildRecallReminder({
+  userPrompt: "secret-bearing runtime safety",
+  entries: secretMemory,
+  maxCandidates: 1,
+  maxInjected: 1,
+  synthesisRunner: async (selected) => {
+    synthesisRunnerBody = selected[0].body;
+    return selected[0].body;
+  },
+});
+assert.equal(synthesisRunnerBody.includes("super-secret-existing-value"), false);
+assert.equal(synthesizedSecretReminder.reminder.includes("super-secret-existing-value"), false);
+assert.equal(synthesizedSecretReminder.reminder.includes("[REDACTED_SECRET]"), true);
+
 console.log("recall tests passed");

@@ -805,9 +805,9 @@ function buildMergeDecisionPrompt(args: { candidate: PersistenceCandidate; exist
     "Candidate:",
     JSON.stringify({ title: args.candidate.title, fileName: args.candidate.fileName, description: args.candidate.description, body: args.candidate.body, metadata: args.candidate.metadata }, null, 2),
     "Existing same-file memory:",
-    args.existing ?? "(none)",
+    args.existing ? sanitizeMemoryTextForModelPrompt(args.existing) : "(none)",
     "Existing same-title memory:",
-    args.supersededText ? `${args.supersededFileName ?? "(unknown)"}\n${args.supersededText}` : "(none)",
+    args.supersededText ? `${args.supersededFileName ?? "(unknown)"}\n${sanitizeMemoryTextForModelPrompt(args.supersededText)}` : "(none)",
     "Decide whether to replace, merge, or skip.",
   ].join("\n\n");
 }
