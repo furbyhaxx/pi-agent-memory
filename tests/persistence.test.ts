@@ -640,4 +640,47 @@ assert.match(noProjectOutcome.warnings[0], /skipped project-scoped memory becaus
 assert.deepEqual(await backend.listMarkdownFiles(noProjectStores.personalShared), []);
 assert.deepEqual(await backend.listMarkdownFiles(noProjectStores.personalLocal), []);
 
+const concurrentStoreDir = join(mkdtempSync(join(tmpdir(), "pi-agent-memory-concurrent-persist-")), "personal");
+const slowIndexBackend = {
+  ...backend,
+  async readText(path: string) {
+    const value = await backend.readText(path);
+    if (path.endsWith("MEMORY.md")) await new Promise((resolve) => setTimeout(resolve, 10));
+    return value;
+  },
+};
+await Promise.all([
+  applyPersistenceDecisions({
+    backend: slowIndexBackend,
+    storeDir: concurrentStoreDir,
+    archiveStamp: "2026-06-09T12-07-00Z",
+    candidates: [{
+      fileName: "concurrent-a.md",
+      title: "Concurrent A",
+      description: "Concurrent memory A",
+      body: "Concurrent body A.",
+      metadata: { type: "reference", scope: "personal", portability: "shared" },
+      confidence: 0.95,
+    }],
+  }),
+  applyPersistenceDecisions({
+    backend: slowIndexBackend,
+    storeDir: concurrentStoreDir,
+    archiveStamp: "2026-06-09T12-07-00Z",
+    candidates: [{
+      fileName: "concurrent-b.md",
+      title: "Concurrent B",
+      description: "Concurrent memory B",
+      body: "Concurrent body B.",
+      metadata: { type: "reference", scope: "personal", portability: "shared" },
+      confidence: 0.95,
+    }],
+  }),
+]);
+assert.equal(await backend.readText(join(concurrentStoreDir, "concurrent-a.md")) !== null, true);
+assert.equal(await backend.readText(join(concurrentStoreDir, "concurrent-b.md")) !== null, true);
+const concurrentIndex = await backend.readText(join(concurrentStoreDir, "MEMORY.md"));
+assert.equal(concurrentIndex?.includes("concurrent-a.md"), true);
+assert.equal(concurrentIndex?.includes("concurrent-b.md"), true);
+
 console.log("persistence tests passed");

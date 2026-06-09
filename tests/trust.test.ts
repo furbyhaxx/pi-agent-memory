@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { resolveEffectiveProjectTrust, resolveProjectTrustHandlerDecision } from "../src/index.ts";
+import { existsSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { resolveEffectiveProjectTrust, resolveProjectTrustHandlerDecision, resolveRuntimeProjectId } from "../src/index.ts";
 
 const trustedStore = { get: () => true };
 const untrustedStore = { get: () => false };
@@ -113,5 +116,26 @@ assert.deepEqual(
   { trusted: "yes", remember: true },
   "project_trust uses remembered decisions only when no CLI override is present",
 );
+
+const untrustedAgentDir = mkdtempSync(join(tmpdir(), "pi-agent-memory-untrusted-project-id-"));
+assert.equal(
+  resolveRuntimeProjectId({
+    agentDir: untrustedAgentDir,
+    projectTrusted: false,
+    projectFingerprint: "github.com/example/untrusted-project",
+    cwd: "/work/untrusted-project",
+  }),
+  undefined,
+  "untrusted projects do not resolve or persist a project id at session start",
+);
+assert.equal(existsSync(join(untrustedAgentDir, "pi-agent-memory", "registry", "projects.json")), false);
+const trustedProjectId = resolveRuntimeProjectId({
+  agentDir: untrustedAgentDir,
+  projectTrusted: true,
+  projectFingerprint: "github.com/example/untrusted-project",
+  cwd: "/work/untrusted-project",
+});
+assert.match(trustedProjectId ?? "", /^untrusted-project-[a-f0-9]{8}$/);
+assert.equal(existsSync(join(untrustedAgentDir, "pi-agent-memory", "registry", "projects.json")), true);
 
 console.log("trust tests passed");

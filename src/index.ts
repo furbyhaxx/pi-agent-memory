@@ -2,13 +2,13 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { getAgentDir, hasProjectTrustInputs, ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 import { execFileSync } from "node:child_process";
 import { hostname } from "node:os";
-import { basename, dirname, join, resolve as resolvePath } from "node:path";
+import { dirname, join, resolve as resolvePath } from "node:path";
 import { createFsMemoryBackend, type MemoryBackend } from "./backend.ts";
 import { loadMemoryConfig } from "./config.ts";
 import { registerMemoryCommands } from "./commands.ts";
 import { runDreamMaintenance, runDreamPlanningWithModelRouter, runStalenessVerificationWithModelRouter, shouldRunDream, type DreamMaintenanceResult } from "./dream.ts";
 import { MemoryEngine, type MemoryStoreKey } from "./engine.ts";
-import { normalizeGitRemote, resolveConfiguredProjectId, resolveHostId, resolveProjectFingerprint, resolveStableProjectId } from "./identity.ts";
+import { normalizeGitRemote, resolveConfiguredProjectId, resolveHostId, resolveProjectFingerprint, resolveStableProjectId, suggestStableProjectId } from "./identity.ts";
 import { isSafeMemoryFileName, parseMemoryFile, parseMemoryIndexWithWarnings } from "./memory-files.ts";
 import { pruneActiveStores, reindexActiveStores, renderPruneReport, renderReindexReport } from "./maintenance.ts";
 import { exchangeTextFromMessages, persistExchangeMemories, runMergeDecisionWithModelRouter, runSaveExtractionWithModelRouter } from "./persistence.ts";
@@ -22,7 +22,7 @@ export interface CurrentRuntime {
   config: PiAgentMemoryConfig;
   stores: ResolvedStorePaths;
   hostId: string;
-  projectId: string;
+  projectId?: string;
   recallIndexEntries: LoadedRecallIndexEntry[];
   recallWarnings: string[];
 }
@@ -120,14 +120,14 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
       const normalizedRemote = resolveGitOrigin(cwd);
       const projectFingerprint = resolveProjectFingerprint({ normalizedRemote, cwd });
       const projectRegistryWarnings: string[] = [];
-      const projectId = configResult.config.memory.projectId
-        ? resolveConfiguredProjectId(configResult.config.memory.projectId)
-        : resolveStableProjectId({
-          registryPath: join(agentDir, "pi-agent-memory", "registry", "projects.json"),
-          fingerprint: projectFingerprint,
-          suggestedId: suggestProjectId(projectFingerprint, cwd),
-          warnings: projectRegistryWarnings,
-        });
+      const projectId = resolveRuntimeProjectId({
+        agentDir,
+        projectTrusted,
+        configuredProjectId: configResult.config.memory.projectId,
+        projectFingerprint,
+        cwd,
+        warnings: projectRegistryWarnings,
+      });
       const stores = resolveStorePaths({
         agentDir,
         sharedRoot: configResult.config.memory.sharedRoot,
@@ -320,8 +320,23 @@ function resolveGitOrigin(cwd: string): string | null {
   }
 }
 
-function suggestProjectId(fingerprint: string, cwd: string): string {
-  return fingerprint.startsWith("cwd:") ? basename(cwd) : basename(fingerprint);
+export function resolveRuntimeProjectId(args: {
+  agentDir: string;
+  projectTrusted: boolean;
+  configuredProjectId?: string;
+  projectFingerprint: string;
+  cwd: string;
+  warnings?: string[];
+}): string | undefined {
+  if (!args.projectTrusted) return undefined;
+  return args.configuredProjectId
+    ? resolveConfiguredProjectId(args.configuredProjectId)
+    : resolveStableProjectId({
+      registryPath: join(args.agentDir, "pi-agent-memory", "registry", "projects.json"),
+      fingerprint: args.projectFingerprint,
+      suggestedId: suggestStableProjectId({ fingerprint: args.projectFingerprint, cwd: args.cwd }),
+      warnings: args.warnings,
+    });
 }
 
 function toActiveStorePaths(stores: ResolvedStorePaths): Partial<Record<MemoryStoreKey, string>> {

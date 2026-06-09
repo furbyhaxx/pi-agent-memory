@@ -17,7 +17,7 @@ export interface MemoryRuntimeState {
   cwd: string;
   hostId: string;
   projectFingerprint: string;
-  projectId: string;
+  projectId?: string;
   projectTrusted: boolean;
   sharedPortable: boolean;
   configSources: string[];
@@ -96,7 +96,7 @@ export class MemoryEngine {
     if (this.runtimeState) {
       this.runtimeState = {
         ...this.runtimeState,
-        lastDreamAt: outcome.dreamAt,
+        ...(outcome.source === "deterministic-fallback" ? {} : { lastDreamAt: outcome.dreamAt }),
         lastDream: outcome,
       };
     }
@@ -161,7 +161,7 @@ export class MemoryEngine {
     return [
       "pi-agent-memory status",
       `- hostId: ${this.runtimeState.hostId}`,
-      `- projectId: ${this.runtimeState.projectId}`,
+      `- projectId: ${this.runtimeState.projectId ?? "(none)"}`,
       `- projectMemory: ${this.runtimeState.projectTrusted ? "enabled" : "disabled (project trust not granted by pi-agent-memory)"}`,
       `- sharedPortable: ${this.runtimeState.sharedPortable}`,
       `- indexedRecallEntries: ${sumCounts(this.runtimeState.indexedRecallEntryCounts)}`,
@@ -214,7 +214,7 @@ export class MemoryEngine {
       "pi-agent-memory project-id",
       `- cwd: ${this.runtimeState.cwd}`,
       `- fingerprint: ${this.runtimeState.projectFingerprint}`,
-      `- projectId: ${this.runtimeState.projectId}`,
+      `- projectId: ${this.runtimeState.projectId ?? "(none)"}`,
       `- projectMemoryTrusted: ${this.runtimeState.projectTrusted}`,
     ].join("\n");
   }

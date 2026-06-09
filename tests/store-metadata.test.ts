@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { createFsMemoryBackend } from "../src/backend.ts";
 import {
   ensureStoreMetadata,
+  incrementStoreMutationCount,
   incrementStoreSessionCount,
   readStoreMetadata,
   touchStoreMaintenance,
@@ -108,5 +109,35 @@ assert.equal(recovered.warnings.length, 1);
 const recoveredRead = await readStoreMetadata({ backend, storeDir: malformedDir });
 assert.equal(recoveredRead.warnings.length, 0);
 assert.equal(recoveredRead.metadata?.sessionCountSinceLastDream, 1);
+
+const concurrentDir = join(root, "concurrent-metadata");
+await ensureStoreMetadata({
+  backend,
+  storeDir: concurrentDir,
+  context: {
+    storeKey: "personalShared",
+    hostId: "host-a",
+    sharedPortable: true,
+  },
+});
+const slowMetadataBackend = {
+  ...backend,
+  async readText(path: string) {
+    const value = await backend.readText(path);
+    if (path.endsWith(".pi-store.json")) await new Promise((resolve) => setTimeout(resolve, 10));
+    return value;
+  },
+};
+await Promise.all(Array.from({ length: 10 }, () => incrementStoreMutationCount({
+  backend: slowMetadataBackend,
+  storeDir: concurrentDir,
+  context: {
+    storeKey: "personalShared",
+    hostId: "host-a",
+    sharedPortable: true,
+  },
+  amount: 1,
+})));
+assert.equal((await readStoreMetadata({ backend, storeDir: concurrentDir })).metadata?.mutationCountSinceLastDream, 10);
 
 console.log("store metadata tests passed");

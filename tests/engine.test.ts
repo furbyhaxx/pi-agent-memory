@@ -133,6 +133,16 @@ const distinctReports = new Set(
 );
 assert.equal(distinctReports.size, 6);
 engine.noteDreamOutcome({
+  dreamAt: "2026-06-09T12:15:00.000Z",
+  source: "deterministic-fallback",
+  results: [],
+  warnings: [],
+  storeSummaries: [],
+  transcriptPreviews: [],
+});
+assert.equal(engine.renderStatusReport().includes("lastDreamAt: (never)"), true);
+assert.equal(engine.renderCommandReport("memory:dream").includes("last dream source: deterministic-fallback"), true);
+engine.noteDreamOutcome({
   dreamAt: "2026-06-09T12:30:00.000Z",
   source: "deterministic",
   results: [],

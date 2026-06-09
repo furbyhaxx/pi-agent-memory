@@ -4,6 +4,7 @@ import { isSafeMemoryFileName, parseMemoryFile, renderMemoryIndex, type MemoryIn
 import type { MemoryStoreKey } from "./engine.ts";
 import { listActiveStores, type ResolvedStorePaths } from "./stores.ts";
 import { touchStoreMaintenance } from "./store-metadata.ts";
+import { withStoreMutationLock } from "./store-lock.ts";
 import type { StalenessVerifier } from "./dream.ts";
 
 export interface ReindexStoreResult {
@@ -30,6 +31,10 @@ export interface ActiveStoresMaintenanceResult {
 }
 
 export async function reindexStore(args: { backend: MemoryBackend; storeDir: string }): Promise<ReindexStoreResult> {
+  return withStoreMutationLock(args.storeDir, () => reindexStoreUnlocked(args));
+}
+
+async function reindexStoreUnlocked(args: { backend: MemoryBackend; storeDir: string }): Promise<ReindexStoreResult> {
   const files = (await args.backend.listMarkdownFiles(args.storeDir))
     .filter((file) => file.endsWith(".md") && file !== "MEMORY.md" && isSafeMemoryFileName(file))
     .sort();
@@ -155,6 +160,16 @@ export async function pruneActiveStores(args: {
 }
 
 export async function archiveDuplicateTitleMemoriesInStore(args: {
+  backend: MemoryBackend;
+  storeDir: string;
+  archiveStamp: string;
+  storeKey?: MemoryStoreKey;
+  stalenessVerifier?: StalenessVerifier;
+}): Promise<ArchiveDuplicateTitleMemoriesResult> {
+  return withStoreMutationLock(args.storeDir, () => archiveDuplicateTitleMemoriesInStoreUnlocked(args));
+}
+
+async function archiveDuplicateTitleMemoriesInStoreUnlocked(args: {
   backend: MemoryBackend;
   storeDir: string;
   archiveStamp: string;

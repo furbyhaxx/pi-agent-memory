@@ -6,6 +6,7 @@ import type { MemoryStoreKey } from "./engine.ts";
 import { parseMemoryIndexWithWarnings, renderMemoryFile, renderMemoryIndex, type MemoryRecord } from "./memory-files.ts";
 import { completeTextWithFallback, completeWithFallback } from "./model-router.ts";
 import { incrementStoreMutationCount, type StoreMetadataContext } from "./store-metadata.ts";
+import { withStoreMutationLock } from "./store-lock.ts";
 import type { ResolvedStorePaths } from "./stores.ts";
 
 export interface PersistenceCandidate {
@@ -297,6 +298,16 @@ export async function persistExchangeMemories(args: {
 }
 
 export async function applyPersistenceDecisions(args: {
+  backend: MemoryBackend;
+  storeDir: string;
+  archiveStamp: string;
+  candidates: PersistenceCandidate[];
+  mergeDecisionRunner?: MergeDecisionRunner;
+}): Promise<StorePersistenceSummary> {
+  return withStoreMutationLock(args.storeDir, () => applyPersistenceDecisionsUnlocked(args));
+}
+
+async function applyPersistenceDecisionsUnlocked(args: {
   backend: MemoryBackend;
   storeDir: string;
   archiveStamp: string;

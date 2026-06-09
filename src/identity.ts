@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 
 export function normalizeGitRemote(input: string): string | null {
   const trimmed = input.trim();
@@ -22,6 +23,11 @@ export function resolveProjectFingerprint(args: { normalizedRemote?: string | nu
 
 export function resolveConfiguredProjectId(configuredProjectId: string): string {
   return slugify(configuredProjectId, "project");
+}
+
+export function suggestStableProjectId(args: { fingerprint: string; cwd: string }): string {
+  const name = args.fingerprint.startsWith("cwd:") ? basename(args.cwd) : basename(args.fingerprint);
+  return slugify(`${name}-${shortHash(args.fingerprint)}`, "project");
 }
 
 export function resolveStableProjectId(args: {
@@ -86,4 +92,8 @@ function slugify(value: string, fallback: string): string {
     .replace(/^-+|-+$/g, "")
     .replace(/--+/g, "-");
   return slug || fallback;
+}
+
+function shortHash(input: string): string {
+  return createHash("sha256").update(input).digest("hex").slice(0, 8);
 }

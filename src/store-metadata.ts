@@ -2,6 +2,7 @@ import { join } from "node:path";
 import type { MemoryBackend } from "./backend.ts";
 import type { MemoryStoreKey } from "./engine.ts";
 import type { MemoryStorePortability, MemoryStoreScope } from "./stores.ts";
+import { withStoreMutationLock } from "./store-lock.ts";
 
 export const STORE_METADATA_FILE = ".pi-store.json";
 export const STORE_METADATA_SCHEMA_VERSION = 1;
@@ -114,11 +115,13 @@ export async function updateStoreMetadata(
   },
   mutate: (metadata: StoreMetadata) => StoreMetadata,
 ): Promise<StoreMetadataUpdateResult> {
-  const existing = await readStoreMetadata({ backend: args.backend, storeDir: args.storeDir });
-  const base = normalizeStoreMetadata(existing.metadata, args.context);
-  const updated = normalizeStoreMetadata(mutate(base), args.context);
-  await writeStoreMetadata({ backend: args.backend, storeDir: args.storeDir, metadata: updated });
-  return { metadata: updated, warnings: existing.warnings };
+  return withStoreMutationLock(args.storeDir, async () => {
+    const existing = await readStoreMetadata({ backend: args.backend, storeDir: args.storeDir });
+    const base = normalizeStoreMetadata(existing.metadata, args.context);
+    const updated = normalizeStoreMetadata(mutate(base), args.context);
+    await writeStoreMetadata({ backend: args.backend, storeDir: args.storeDir, metadata: updated });
+    return { metadata: updated, warnings: existing.warnings };
+  });
 }
 
 export async function writeStoreMetadata(args: {

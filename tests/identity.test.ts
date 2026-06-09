@@ -8,6 +8,7 @@ import {
   resolveHostId,
   resolveProjectFingerprint,
   resolveStableProjectId,
+  suggestStableProjectId,
 } from "../src/identity.ts";
 
 assert.equal(normalizeGitRemote("git@github.com:furbyhaxx/pi-agent-memory.git"), "github.com/furbyhaxx/pi-agent-memory");
@@ -27,6 +28,13 @@ assert.equal(
   resolveProjectFingerprint({ normalizedRemote: null, cwd: join("tmp", "project", "..", "project") }),
   `cwd:${resolve("tmp", "project")}`,
 );
+
+const projectSuggestionA = suggestStableProjectId({ fingerprint: "github.com/example/service", cwd: "/ignored/service" });
+const projectSuggestionB = suggestStableProjectId({ fingerprint: "github.com/other/service", cwd: "/ignored/service" });
+assert.match(projectSuggestionA, /^service-[a-f0-9]{8}$/);
+assert.match(projectSuggestionB, /^service-[a-f0-9]{8}$/);
+assert.notEqual(projectSuggestionA, projectSuggestionB);
+assert.equal(suggestStableProjectId({ fingerprint: "github.com/example/service", cwd: "/different-host/service" }), projectSuggestionA);
 
 const root = mkdtempSync(join(tmpdir(), "pi-agent-memory-identity-"));
 mkdirSync(join(root, "registry"), { recursive: true });

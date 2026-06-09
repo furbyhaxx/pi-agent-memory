@@ -4,7 +4,8 @@ import type { MemoryStoreKey } from "./engine.ts";
 import { isSafeMemoryFileName, renderMemoryFile } from "./memory-files.ts";
 import { completeTextWithFallback, type ModelRouterRegistry } from "./model-router.ts";
 import { pruneActiveStores, reindexActiveStores, type ActiveStoreMaintenanceResult } from "./maintenance.ts";
-import { touchStoreDream } from "./store-metadata.ts";
+import { touchStoreDream, touchStoreMaintenance } from "./store-metadata.ts";
+import { withStoreMutationLock } from "./store-lock.ts";
 import { listActiveStores, type ResolvedStorePaths } from "./stores.ts";
 import { findRecentSessionFiles, readSanitizedSessionTranscriptPreview } from "./transcripts.ts";
 
@@ -152,14 +153,22 @@ export async function runDreamMaintenance(args: {
   }
 
   warnings.push(...results.flatMap((result) => result.warnings.map((warning) => `${result.storeKey}/${warning}`)));
-  const resetWarnings = await resetDreamMetadata({
-    backend: args.backend,
-    stores: args.stores,
-    hostId: args.hostId,
-    projectId: args.projectId,
-    at: dreamAt,
-  });
-  warnings.push(...resetWarnings);
+  const metadataWarnings = source === "deterministic-fallback"
+    ? await touchMaintenanceMetadata({
+      backend: args.backend,
+      stores: args.stores,
+      hostId: args.hostId,
+      projectId: args.projectId,
+      at: dreamAt,
+    })
+    : await resetDreamMetadata({
+      backend: args.backend,
+      stores: args.stores,
+      hostId: args.hostId,
+      projectId: args.projectId,
+      at: dreamAt,
+    });
+  warnings.push(...metadataWarnings);
 
   return {
     dreamAt,
@@ -302,18 +311,22 @@ async function applyDreamPlan(args: {
       continue;
     }
     try {
-      const existing = await args.backend.readText(join(target.path, create.fileName));
-      if (existing !== null) {
+      const created = await withStoreMutationLock(target.path, async () => {
+        const existing = await args.backend.readText(join(target.path, create.fileName));
+        if (existing !== null) return false;
+        await args.backend.writeText(join(target.path, create.fileName), renderMemoryFile({
+          name: create.fileName.replace(/\.md$/, ""),
+          description: create.description || create.title,
+          metadata: create.metadata,
+          body: create.body,
+        }));
+        return true;
+      });
+      if (!created) {
         resultByStore.get(target.key)?.warnings.push(`${create.fileName}: planned create target already exists; create skipped`);
         createFailures++;
         continue;
       }
-      await args.backend.writeText(join(target.path, create.fileName), renderMemoryFile({
-        name: create.fileName.replace(/\.md$/, ""),
-        description: create.description || create.title,
-        metadata: create.metadata,
-        body: create.body,
-      }));
     } catch (error) {
       resultByStore.get(target.key)?.warnings.push(`${create.fileName}: failed to create planned memory: ${error instanceof Error ? error.message : String(error)}`);
       createFailures++;
@@ -333,32 +346,35 @@ async function applyDreamPlan(args: {
         firstResult(resultByStore)?.warnings.push(`${label}: archive target store is not active`);
         continue;
       }
-      let memoryText: string | null;
       try {
-        memoryText = await args.backend.readText(join(store.path, archive.fileName));
-      } catch (error) {
-        resultByStore.get(store.key)?.warnings.push(`${label}: failed to read planned archive target: ${error instanceof Error ? error.message : String(error)}`);
-        continue;
-      }
-      if (memoryText === null) {
-        resultByStore.get(store.key)?.warnings.push(`${label}: archive target not found in active store`);
-        continue;
-      }
-      try {
-        if (args.stalenessVerifier) {
-          const verification = await verifyArchiveWithFallback({
-            verifier: args.stalenessVerifier,
-            prompt: buildStalenessPrompt({ storeKey: store.key, fileName: archive.fileName, reason: "dream plan requested archive", memoryText }),
-            warnings: resultByStore.get(store.key)?.warnings,
-            fileName: archive.fileName,
-          });
-          if (!verification.archive) {
-            resultByStore.get(store.key)?.warnings.push(`${label}: planned archive rejected by stalenessVerification${verification.reason ? `: ${verification.reason}` : ""}`);
-            continue;
+        const archived = await withStoreMutationLock(store.path, async () => {
+          let memoryText: string | null;
+          try {
+            memoryText = await args.backend.readText(join(store.path, archive.fileName));
+          } catch (error) {
+            resultByStore.get(store.key)?.warnings.push(`${label}: failed to read planned archive target: ${error instanceof Error ? error.message : String(error)}`);
+            return false;
           }
-        }
-        await args.backend.archiveFile({ storeDir: store.path, fileName: archive.fileName, archiveStamp: args.archiveStamp });
-        resultByStore.get(store.key)?.archivedFiles.push(archive.fileName);
+          if (memoryText === null) {
+            resultByStore.get(store.key)?.warnings.push(`${label}: archive target not found in active store`);
+            return false;
+          }
+          if (args.stalenessVerifier) {
+            const verification = await verifyArchiveWithFallback({
+              verifier: args.stalenessVerifier,
+              prompt: buildStalenessPrompt({ storeKey: store.key, fileName: archive.fileName, reason: "dream plan requested archive", memoryText }),
+              warnings: resultByStore.get(store.key)?.warnings,
+              fileName: archive.fileName,
+            });
+            if (!verification.archive) {
+              resultByStore.get(store.key)?.warnings.push(`${label}: planned archive rejected by stalenessVerification${verification.reason ? `: ${verification.reason}` : ""}`);
+              return false;
+            }
+          }
+          await args.backend.archiveFile({ storeDir: store.path, fileName: archive.fileName, archiveStamp: args.archiveStamp });
+          return true;
+        });
+        if (archived) resultByStore.get(store.key)?.archivedFiles.push(archive.fileName);
       } catch (error) {
         resultByStore.get(store.key)?.warnings.push(`${label}: failed to archive planned memory: ${error instanceof Error ? error.message : String(error)}`);
       }
@@ -396,6 +412,30 @@ function targetStoreForCreate(stores: ResolvedStorePaths, metadata: Record<strin
   }
   if (local) return { key: "personalLocal", path: stores.personalLocal };
   return { key: "personalShared", path: stores.personalShared };
+}
+
+async function touchMaintenanceMetadata(args: {
+  backend: MemoryBackend;
+  stores: ResolvedStorePaths;
+  hostId: string;
+  projectId?: string;
+  at: string;
+}): Promise<string[]> {
+  const warnings: string[] = [];
+  for (const store of listActiveStores(args.stores)) {
+    try {
+      const result = await touchStoreMaintenance({
+        backend: args.backend,
+        storeDir: store.path,
+        context: { storeKey: store.key, hostId: args.hostId, projectId: args.projectId, sharedPortable: args.stores.sharedPortable },
+        at: args.at,
+      });
+      warnings.push(...result.warnings.map((warning) => `${store.key}/${warning}`));
+    } catch (error) {
+      warnings.push(`${store.key}/failed to update maintenance metadata: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  return warnings;
 }
 
 async function resetDreamMetadata(args: {
