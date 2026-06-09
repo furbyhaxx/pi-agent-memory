@@ -128,6 +128,7 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
       projectId,
     });
     const loadedIndex = await loadRecallIndexFromStores(stores, backend);
+    const recallWarnings = [...storeMetadata.warnings, ...loadedIndex.warnings];
     engine.noteRuntimeState({
       cwd,
       hostId,
@@ -142,11 +143,11 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
       recall: configResult.config.memory.recall,
       dream: configResult.config.memory.dream,
       modelChains: configResult.config.memory.modelChains,
-      lastDreamAt: latestMetadataTimestamp(storeMetadata, "lastDreamAt") ?? undefined,
+      lastDreamAt: latestMetadataTimestamp(storeMetadata.metadata, "lastDreamAt") ?? undefined,
     });
-    engine.updateRecallIndexEntries(loadedIndex.entries, loadedIndex.counts, loadedIndex.warnings);
+    engine.updateRecallIndexEntries(loadedIndex.entries, loadedIndex.counts, recallWarnings);
     engine.updateLoadedRecallEntries([]);
-    currentRuntime = { config: configResult.config, stores, hostId, projectId, recallIndexEntries: loadedIndex.entries, recallWarnings: loadedIndex.warnings };
+    currentRuntime = { config: configResult.config, stores, hostId, projectId, recallIndexEntries: loadedIndex.entries, recallWarnings };
   });
 
   pi.on("before_agent_start", async (event, _ctx) => {
@@ -230,10 +231,11 @@ async function incrementActiveStoreSessionCounts(args: {
   stores: ResolvedStorePaths;
   hostId: string;
   projectId?: string;
-}): Promise<StoreMetadata[]> {
+}): Promise<{ metadata: StoreMetadata[]; warnings: string[] }> {
   const metadata: StoreMetadata[] = [];
+  const warnings: string[] = [];
   for (const store of listActiveStores(args.stores)) {
-    metadata.push(await incrementStoreSessionCount({
+    const result = await incrementStoreSessionCount({
       backend: args.backend,
       storeDir: store.path,
       context: {
@@ -242,9 +244,11 @@ async function incrementActiveStoreSessionCounts(args: {
         projectId: args.projectId,
         sharedPortable: args.stores.sharedPortable,
       },
-    }));
+    });
+    metadata.push(result.metadata);
+    warnings.push(...result.warnings.map((warning) => `${store.key}/${warning}`));
   }
-  return metadata;
+  return { metadata, warnings };
 }
 
 function latestMetadataTimestamp(metadata: StoreMetadata[], key: "lastDreamAt" | "lastMaintenanceAt"): string | null {

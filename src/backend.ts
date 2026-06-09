@@ -1,4 +1,4 @@
-import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
+import { link, mkdir, readFile, readdir, unlink, writeFile } from "node:fs/promises";
 import { dirname, join, posix, win32 } from "node:path";
 
 export interface MemoryBackend {
@@ -20,6 +20,21 @@ function assertSafeArchivePathComponent(componentName: string, value: string): v
 
 function assertSafeArchiveFileName(fileName: string): void {
   assertSafeArchivePathComponent("fileName", fileName);
+}
+
+async function linkUniqueArchiveTarget(sourcePath: string, archiveDir: string, archiveName: string): Promise<string> {
+  const extension = ".md";
+  const stem = archiveName.endsWith(extension) ? archiveName.slice(0, -extension.length) : archiveName;
+  for (let collisionIndex = 0; ; collisionIndex++) {
+    const candidate = collisionIndex === 0 ? archiveName : `${stem}__${collisionIndex}${extension}`;
+    try {
+      await link(sourcePath, join(archiveDir, candidate));
+      return candidate;
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "EEXIST") continue;
+      throw error;
+    }
+  }
 }
 
 export function createFsMemoryBackend(): MemoryBackend {
@@ -53,8 +68,9 @@ export function createFsMemoryBackend(): MemoryBackend {
       assertSafeArchivePathComponent("archiveStamp", archiveStamp);
       const archiveDir = join(storeDir, ".archive");
       await mkdir(archiveDir, { recursive: true });
-      const archiveName = `${fileName.replace(/\.md$/, "")}__${archiveStamp}.md`;
-      await rename(join(storeDir, fileName), join(archiveDir, archiveName));
+      const sourcePath = join(storeDir, fileName);
+      await linkUniqueArchiveTarget(sourcePath, archiveDir, `${fileName.replace(/\.md$/, "")}__${archiveStamp}.md`);
+      await unlink(sourcePath);
     },
   };
 }

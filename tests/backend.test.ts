@@ -75,8 +75,21 @@ await backend.archiveFile({
   archiveStamp: "2026-06-09T12-00-00Z",
 });
 
-const archived = await backend.listMarkdownFiles(join(root, "personal", ".archive"));
+let archived = await backend.listMarkdownFiles(join(root, "personal", ".archive"));
 assert.equal(archived.length, 1);
 assert.equal(archived[0].includes("seed__2026-06-09T12-00-00Z.md"), true);
+assert.equal(await backend.readText(join(root, "personal", ".archive", "seed__2026-06-09T12-00-00Z.md")), "seed body\n");
+
+await backend.writeText(join(root, "personal", "seed.md"), "second seed body\n");
+await backend.archiveFile({
+  storeDir: join(root, "personal"),
+  fileName: "seed.md",
+  archiveStamp: "2026-06-09T12-00-00Z",
+});
+archived = (await backend.listMarkdownFiles(join(root, "personal", ".archive"))).sort();
+assert.deepEqual(archived, ["seed__2026-06-09T12-00-00Z.md", "seed__2026-06-09T12-00-00Z__1.md"]);
+assert.equal(await backend.readText(join(root, "personal", ".archive", "seed__2026-06-09T12-00-00Z.md")), "seed body\n");
+assert.equal(await backend.readText(join(root, "personal", ".archive", "seed__2026-06-09T12-00-00Z__1.md")), "second seed body\n");
+assert.equal(await backend.readText(join(root, "personal", "seed.md")), null);
 
 console.log("backend tests passed");

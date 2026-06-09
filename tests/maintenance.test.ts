@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createFsMemoryBackend } from "../src/backend.ts";
+import { createFsMemoryBackend, type MemoryBackend } from "../src/backend.ts";
 import { pruneActiveStores, reindexActiveStores, reindexStore } from "../src/maintenance.ts";
 import { readStoreMetadata } from "../src/store-metadata.ts";
 import type { ResolvedStorePaths } from "../src/stores.ts";
@@ -17,6 +17,7 @@ await backend.writeText(join(storeDir, "local-api-port.md"), `---\nname: local-a
 const reindexed = await reindexStore({ backend, storeDir });
 const indexBody = await backend.readText(join(storeDir, "MEMORY.md"));
 assert.equal(reindexed.entriesWritten, 2);
+assert.equal(reindexed.warnings.length, 0);
 assert.equal(indexBody?.includes("prefer-short-commit-messages.md"), true);
 assert.equal(indexBody?.includes("local-api-port.md"), true);
 
@@ -33,7 +34,7 @@ const activeReindex = await reindexActiveStores({
   now: () => Date.parse("2026-06-09T12:00:00.000Z"),
 });
 assert.equal(activeReindex.results.find((result) => result.storeKey === "personalShared")?.entriesWritten, 1);
-assert.equal((await readStoreMetadata({ backend, storeDir: activeStores.personalShared }))?.lastMaintenanceAt, "2026-06-09T12:00:00.000Z");
+assert.equal((await readStoreMetadata({ backend, storeDir: activeStores.personalShared })).metadata?.lastMaintenanceAt, "2026-06-09T12:00:00.000Z");
 
 const pruneStore = join(root, "prune", "personal");
 await backend.writeText(join(pruneStore, "a-first.md"), `---\nname: a-first\ndescription: Duplicate title\nmetadata: {}\n---\nKeep this one.\n`);
@@ -58,6 +59,51 @@ const prunedIndex = await backend.readText(join(pruneStore, "MEMORY.md"));
 assert.equal(prunedIndex?.includes("a-first.md"), true);
 assert.equal(prunedIndex?.includes("unique.md"), true);
 assert.equal(prunedIndex?.includes("z-second.md"), false);
-assert.equal((await readStoreMetadata({ backend, storeDir: pruneStore }))?.lastMaintenanceAt, "2026-06-09T12:30:00.000Z");
+assert.equal((await readStoreMetadata({ backend, storeDir: pruneStore })).metadata?.lastMaintenanceAt, "2026-06-09T12:30:00.000Z");
+
+const malformedStore = join(root, "malformed", "personal");
+await backend.writeText(join(malformedStore, "valid.md"), `---\nname: valid\ndescription: Valid memory\nmetadata: {}\n---\nValid body.\n`);
+await backend.writeText(join(malformedStore, "broken.md"), `---\nname: bad: yaml\n---\nBroken body.\n`);
+await backend.writeText(join(malformedStore, "MEMORY.md"), "- [Stale](stale.md) — stale\n");
+const malformedReindex = await reindexStore({ backend, storeDir: malformedStore });
+assert.equal(malformedReindex.entriesWritten, 1);
+assert.equal(malformedReindex.warnings.length, 1);
+assert.match(malformedReindex.warnings[0], /broken\.md: failed to parse memory file/);
+const repairedIndex = await backend.readText(join(malformedStore, "MEMORY.md"));
+assert.equal(repairedIndex?.includes("valid.md"), true);
+assert.equal(repairedIndex?.includes("broken.md"), false);
+assert.equal(repairedIndex?.includes("stale.md"), false);
+
+const archiveFailureStore = join(root, "archive-failure", "personal");
+await backend.writeText(join(archiveFailureStore, "a-first.md"), `---\nname: a-first\ndescription: Collision title\nmetadata: {}\n---\nKeep this one.\n`);
+await backend.writeText(join(archiveFailureStore, "b-second.md"), `---\nname: b-second\ndescription: Collision title\nmetadata: {}\n---\nArchive succeeds.\n`);
+await backend.writeText(join(archiveFailureStore, "c-third.md"), `---\nname: c-third\ndescription: Collision title\nmetadata: {}\n---\nArchive fails and remains active.\n`);
+await backend.writeText(join(archiveFailureStore, "unique.md"), `---\nname: unique\ndescription: Unique after failure\nmetadata: {}\n---\nKeep this too.\n`);
+await backend.writeText(join(archiveFailureStore, "MEMORY.md"), "- [Stale](b-second.md) — stale\n");
+const failingArchiveBackend: MemoryBackend = {
+  ...backend,
+  async archiveFile(args) {
+    if (args.fileName === "c-third.md") throw new Error("simulated archive failure");
+    return backend.archiveFile(args);
+  },
+};
+const archiveFailurePruned = await pruneActiveStores({
+  backend: failingArchiveBackend,
+  stores: {
+    personalShared: archiveFailureStore,
+    personalLocal: join(root, "archive-failure", "local-empty"),
+    sharedPortable: false,
+  },
+  hostId: "host-a",
+  now: () => Date.parse("2026-06-09T12:45:00.000Z"),
+});
+const archiveFailureResult = archiveFailurePruned.results.find((result) => result.storeKey === "personalShared");
+assert.deepEqual(archiveFailureResult?.archivedFiles, ["b-second.md"]);
+assert.equal(archiveFailureResult?.warnings.some((warning) => warning.includes("c-third.md: failed to archive duplicate memory file")), true);
+const archiveFailureIndex = await backend.readText(join(archiveFailureStore, "MEMORY.md"));
+assert.equal(archiveFailureIndex?.includes("a-first.md"), true);
+assert.equal(archiveFailureIndex?.includes("b-second.md"), false);
+assert.equal(archiveFailureIndex?.includes("c-third.md"), true);
+assert.equal(archiveFailureIndex?.includes("unique.md"), true);
 
 console.log("maintenance tests passed");

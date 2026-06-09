@@ -7,6 +7,12 @@ import { touchStoreMaintenance } from "./store-metadata.ts";
 
 export interface ReindexStoreResult {
   entriesWritten: number;
+  warnings: string[];
+}
+
+export interface ArchiveDuplicateTitleMemoriesResult {
+  archivedFiles: string[];
+  warnings: string[];
 }
 
 export interface ActiveStoreMaintenanceResult {
@@ -27,15 +33,26 @@ export async function reindexStore(args: { backend: MemoryBackend; storeDir: str
     .filter((file) => file.endsWith(".md") && file !== "MEMORY.md" && isSafeMemoryFileName(file))
     .sort();
   const entries: MemoryIndexEntry[] = [];
+  const warnings: string[] = [];
   for (const file of files) {
-    const contents = await args.backend.readText(join(args.storeDir, file));
+    let contents: string | null;
+    try {
+      contents = await args.backend.readText(join(args.storeDir, file));
+    } catch (error) {
+      warnings.push(`${file}: failed to read memory file: ${error instanceof Error ? error.message : String(error)}`);
+      continue;
+    }
     if (!contents) continue;
-    const record = parseMemoryFile(contents);
-    const title = memoryTitle(record, file);
-    entries.push({ title, fileName: file, hook: record.description || title });
+    try {
+      const record = parseMemoryFile(contents);
+      const title = memoryTitle(record, file);
+      entries.push({ title, fileName: file, hook: record.description || title });
+    } catch (error) {
+      warnings.push(`${file}: failed to parse memory file: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
   await args.backend.writeText(join(args.storeDir, "MEMORY.md"), renderMemoryIndex(entries));
-  return { entriesWritten: entries.length };
+  return { entriesWritten: entries.length, warnings };
 }
 
 export async function reindexActiveStores(args: {
@@ -51,13 +68,20 @@ export async function reindexActiveStores(args: {
     const warnings: string[] = [];
     let entriesWritten = 0;
     try {
-      entriesWritten = (await reindexStore({ backend: args.backend, storeDir: store.path })).entriesWritten;
-      await touchStoreMaintenance({
-        backend: args.backend,
-        storeDir: store.path,
-        context: { storeKey: store.key, hostId: args.hostId, projectId: args.projectId, sharedPortable: args.stores.sharedPortable },
-        at: maintenanceAt,
-      });
+      const reindexed = await reindexStore({ backend: args.backend, storeDir: store.path });
+      entriesWritten = reindexed.entriesWritten;
+      warnings.push(...reindexed.warnings);
+      try {
+        const touched = await touchStoreMaintenance({
+          backend: args.backend,
+          storeDir: store.path,
+          context: { storeKey: store.key, hostId: args.hostId, projectId: args.projectId, sharedPortable: args.stores.sharedPortable },
+          at: maintenanceAt,
+        });
+        warnings.push(...touched.warnings);
+      } catch (error) {
+        warnings.push(`failed to update store metadata: ${error instanceof Error ? error.message : String(error)}`);
+      }
     } catch (error) {
       warnings.push(error instanceof Error ? error.message : String(error));
     }
@@ -87,20 +111,33 @@ export async function pruneActiveStores(args: {
     let entriesWritten = 0;
     let archivedFiles: string[] = [];
     try {
-      archivedFiles = await archiveDuplicateTitleMemoriesInStore({
+      const archived = await archiveDuplicateTitleMemoriesInStore({
         backend: args.backend,
         storeDir: store.path,
         archiveStamp,
       });
-      entriesWritten = (await reindexStore({ backend: args.backend, storeDir: store.path })).entriesWritten;
-      await touchStoreMaintenance({
-        backend: args.backend,
-        storeDir: store.path,
-        context: { storeKey: store.key, hostId: args.hostId, projectId: args.projectId, sharedPortable: args.stores.sharedPortable },
-        at: maintenanceAt,
-      });
+      archivedFiles = archived.archivedFiles;
+      warnings.push(...archived.warnings);
     } catch (error) {
-      warnings.push(error instanceof Error ? error.message : String(error));
+      warnings.push(`failed to archive duplicate memories: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    try {
+      const reindexed = await reindexStore({ backend: args.backend, storeDir: store.path });
+      entriesWritten = reindexed.entriesWritten;
+      warnings.push(...reindexed.warnings);
+      try {
+        const touched = await touchStoreMaintenance({
+          backend: args.backend,
+          storeDir: store.path,
+          context: { storeKey: store.key, hostId: args.hostId, projectId: args.projectId, sharedPortable: args.stores.sharedPortable },
+          at: maintenanceAt,
+        });
+        warnings.push(...touched.warnings);
+      } catch (error) {
+        warnings.push(`failed to update store metadata: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    } catch (error) {
+      warnings.push(`failed to reindex store: ${error instanceof Error ? error.message : String(error)}`);
     }
     results.push({
       storeKey: store.key,
@@ -117,26 +154,43 @@ export async function archiveDuplicateTitleMemoriesInStore(args: {
   backend: MemoryBackend;
   storeDir: string;
   archiveStamp: string;
-}): Promise<string[]> {
+}): Promise<ArchiveDuplicateTitleMemoriesResult> {
   const files = (await args.backend.listMarkdownFiles(args.storeDir))
     .filter((file) => file.endsWith(".md") && file !== "MEMORY.md" && isSafeMemoryFileName(file))
     .sort();
   const firstFileByTitle = new Map<string, string>();
   const archivedFiles: string[] = [];
+  const warnings: string[] = [];
   for (const file of files) {
-    const contents = await args.backend.readText(join(args.storeDir, file));
+    let contents: string | null;
+    try {
+      contents = await args.backend.readText(join(args.storeDir, file));
+    } catch (error) {
+      warnings.push(`${file}: failed to read memory file: ${error instanceof Error ? error.message : String(error)}`);
+      continue;
+    }
     if (!contents) continue;
-    const record = parseMemoryFile(contents);
-    const titleKey = normalizeTitle(memoryTitle(record, file));
+    let titleKey: string;
+    try {
+      const record = parseMemoryFile(contents);
+      titleKey = normalizeTitle(memoryTitle(record, file));
+    } catch (error) {
+      warnings.push(`${file}: failed to parse memory file: ${error instanceof Error ? error.message : String(error)}`);
+      continue;
+    }
     if (!titleKey) continue;
     if (!firstFileByTitle.has(titleKey)) {
       firstFileByTitle.set(titleKey, file);
       continue;
     }
-    await args.backend.archiveFile({ storeDir: args.storeDir, fileName: file, archiveStamp: args.archiveStamp });
-    archivedFiles.push(file);
+    try {
+      await args.backend.archiveFile({ storeDir: args.storeDir, fileName: file, archiveStamp: args.archiveStamp });
+      archivedFiles.push(file);
+    } catch (error) {
+      warnings.push(`${file}: failed to archive duplicate memory file: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
-  return archivedFiles;
+  return { archivedFiles, warnings };
 }
 
 export function renderReindexReport(result: ActiveStoresMaintenanceResult): string {

@@ -25,17 +25,34 @@ export interface StoreMetadataContext {
   sharedPortable: boolean;
 }
 
-export async function readStoreMetadata(args: { backend: MemoryBackend; storeDir: string }): Promise<StoreMetadata | null> {
+export interface StoreMetadataReadResult {
+  metadata: StoreMetadata | null;
+  warnings: string[];
+}
+
+export interface StoreMetadataUpdateResult {
+  metadata: StoreMetadata;
+  warnings: string[];
+}
+
+export async function readStoreMetadata(args: { backend: MemoryBackend; storeDir: string }): Promise<StoreMetadataReadResult> {
   const raw = await args.backend.readText(join(args.storeDir, STORE_METADATA_FILE));
-  if (raw === null) return null;
-  return normalizeStoreMetadata(JSON.parse(raw), undefined);
+  if (raw === null) return { metadata: null, warnings: [] };
+  try {
+    return { metadata: normalizeStoreMetadata(JSON.parse(raw), undefined), warnings: [] };
+  } catch (error) {
+    return {
+      metadata: null,
+      warnings: [`${STORE_METADATA_FILE}: failed to parse store metadata; falling back to defaults: ${error instanceof Error ? error.message : String(error)}`],
+    };
+  }
 }
 
 export async function ensureStoreMetadata(args: {
   backend: MemoryBackend;
   storeDir: string;
   context: StoreMetadataContext;
-}): Promise<StoreMetadata> {
+}): Promise<StoreMetadataUpdateResult> {
   return updateStoreMetadata(args, (metadata) => metadata);
 }
 
@@ -43,7 +60,7 @@ export async function incrementStoreSessionCount(args: {
   backend: MemoryBackend;
   storeDir: string;
   context: StoreMetadataContext;
-}): Promise<StoreMetadata> {
+}): Promise<StoreMetadataUpdateResult> {
   return updateStoreMetadata(args, (metadata) => ({
     ...metadata,
     sessionCountSinceLastDream: metadata.sessionCountSinceLastDream + 1,
@@ -55,7 +72,7 @@ export async function touchStoreMaintenance(args: {
   storeDir: string;
   context: StoreMetadataContext;
   at: string;
-}): Promise<StoreMetadata> {
+}): Promise<StoreMetadataUpdateResult> {
   return updateStoreMetadata(args, (metadata) => ({
     ...metadata,
     lastMaintenanceAt: args.at,
@@ -69,12 +86,12 @@ export async function updateStoreMetadata(
     context: StoreMetadataContext;
   },
   mutate: (metadata: StoreMetadata) => StoreMetadata,
-): Promise<StoreMetadata> {
+): Promise<StoreMetadataUpdateResult> {
   const existing = await readStoreMetadata({ backend: args.backend, storeDir: args.storeDir });
-  const base = normalizeStoreMetadata(existing, args.context);
+  const base = normalizeStoreMetadata(existing.metadata, args.context);
   const updated = normalizeStoreMetadata(mutate(base), args.context);
   await writeStoreMetadata({ backend: args.backend, storeDir: args.storeDir, metadata: updated });
-  return updated;
+  return { metadata: updated, warnings: existing.warnings };
 }
 
 export async function writeStoreMetadata(args: {
