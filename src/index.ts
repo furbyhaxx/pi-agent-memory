@@ -1,9 +1,8 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 import { execFileSync } from "node:child_process";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
-import { basename, dirname, join, resolve as resolvePath } from "node:path";
+import { basename, join, resolve as resolvePath } from "node:path";
 import { createFsMemoryBackend, type MemoryBackend } from "./backend.ts";
 import { loadMemoryConfig } from "./config.ts";
 import { registerMemoryCommands } from "./commands.ts";
@@ -27,16 +26,14 @@ interface LoadedRecallEntries {
 export default function piAgentMemoryExtension(pi: ExtensionAPI) {
   const engine = new MemoryEngine();
   const backend = createFsMemoryBackend();
-  const trustedProjects = new Map<string, boolean>();
   let currentRuntime: CurrentRuntime | undefined;
   registerMemoryCommands(pi, engine);
 
-  // @ts-expect-error project_trust is documented by pi but missing from the published ExtensionAPI overloads.
   pi.on("project_trust", async (event, ctx) => {
     const agentDir = getAgentDir();
     const cwd = normalizeCwd(event.cwd);
-    const remembered = await resolveRememberedProjectTrust(agentDir, cwd, trustedProjects);
-    if (remembered !== undefined) {
+    const remembered = resolveProjectTrustDecision(agentDir, cwd);
+    if (remembered !== null) {
       return { trusted: remembered ? "yes" as const : "no" as const, remember: true };
     }
 
@@ -49,11 +46,9 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
         "pi-agent-memory is participating in Pi's global project trust decision.",
         "Choosing Yes grants Pi project trust for this project and enables pi-agent-memory project stores.",
         "Choosing No rejects Pi project trust for this project and keeps pi-agent-memory project stores disabled.",
-        "This yes/no decision will be remembered by Pi and by pi-agent-memory.",
+        "This yes/no decision will be remembered by Pi.",
       ].join("\n"),
     );
-    trustedProjects.set(cwd, ok);
-    await persistProjectTrust(agentDir, cwd, ok);
     return { trusted: ok ? "yes" as const : "no" as const, remember: true };
   });
 
@@ -69,7 +64,7 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
       fingerprint: projectFingerprint,
       suggestedId: suggestProjectId(projectFingerprint, cwd),
     });
-    const projectTrusted = Boolean(await resolveRememberedProjectTrust(agentDir, cwd, trustedProjects));
+    const projectTrusted = Boolean(resolveProjectTrustDecision(agentDir, cwd));
     const stores = resolveStorePaths({
       agentDir,
       sharedRoot: configResult.config.memory.sharedRoot,
@@ -117,38 +112,8 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
   });
 }
 
-async function resolveRememberedProjectTrust(agentDir: string, cwd: string, currentProcess: Map<string, boolean>): Promise<boolean | undefined> {
-  if (currentProcess.has(cwd)) return currentProcess.get(cwd);
-  const persisted = await readProjectTrust(agentDir);
-  const decision = persisted[cwd];
-  if (decision !== undefined) currentProcess.set(cwd, decision);
-  return decision;
-}
-
-async function persistProjectTrust(agentDir: string, cwd: string, trusted: boolean): Promise<void> {
-  const trust = await readProjectTrust(agentDir);
-  trust[cwd] = trusted;
-  const path = projectTrustPath(agentDir);
-  await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, `${JSON.stringify(trust, null, 2)}\n`, "utf8");
-}
-
-async function readProjectTrust(agentDir: string): Promise<Record<string, boolean>> {
-  try {
-    const parsed = JSON.parse(await readFile(projectTrustPath(agentDir), "utf8")) as Record<string, unknown>;
-    return Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, boolean] => typeof entry[1] === "boolean"));
-  } catch (error) {
-    if (isMissingPathError(error) || error instanceof SyntaxError) return {};
-    throw error;
-  }
-}
-
-function projectTrustPath(agentDir: string): string {
-  return join(agentDir, "pi-agent-memory", "project-trust.json");
-}
-
-function isMissingPathError(error: unknown): boolean {
-  return error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR");
+function resolveProjectTrustDecision(agentDir: string, cwd: string): boolean | null {
+  return new ProjectTrustStore(agentDir).get(cwd);
 }
 
 function normalizeCwd(cwd: string): string {
