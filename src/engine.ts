@@ -1,8 +1,17 @@
+import type { DreamMaintenanceResult } from "./dream.ts";
 import type { PersistenceOutcome } from "./persistence.ts";
 import type { RecallDebugSnapshot, RecallEntry, RecallIndexEntry } from "./recall.ts";
-import type { MemoryDreamConfig, MemoryModelChains, MemoryRecallConfig } from "./types.ts";
+import type { MemoryActionName, MemoryDreamConfig, MemoryModelChains, MemoryRecallConfig } from "./types.ts";
 
 export type MemoryStoreKey = "personalShared" | "personalLocal" | "projectShared" | "projectLocal";
+
+export interface MemoryModelUsageSnapshot {
+  usedModelRef?: string;
+  usedSessionFallback?: boolean;
+  fallback: boolean;
+  fallbackReason?: string;
+  at: string;
+}
 
 export interface MemoryRuntimeState {
   cwd: string;
@@ -15,10 +24,13 @@ export interface MemoryRuntimeState {
   activeStorePaths: Partial<Record<MemoryStoreKey, string>>;
   indexedRecallEntryCounts: Partial<Record<MemoryStoreKey, number>>;
   recallWarnings: string[];
+  configWarnings?: string[];
   recall: MemoryRecallConfig;
   dream: MemoryDreamConfig;
   modelChains: MemoryModelChains;
+  modelUsage: Partial<Record<MemoryActionName, MemoryModelUsageSnapshot>>;
   lastDreamAt?: string;
+  lastDream?: DreamMaintenanceResult;
   lastPersistence?: PersistenceOutcome;
 }
 
@@ -73,6 +85,31 @@ export class MemoryEngine {
     }
   }
 
+  noteDreamOutcome(outcome: DreamMaintenanceResult): void {
+    if (this.runtimeState) {
+      this.runtimeState = {
+        ...this.runtimeState,
+        lastDreamAt: outcome.dreamAt,
+        lastDream: outcome,
+      };
+    }
+  }
+
+  noteModelUsage(action: MemoryActionName, usage: Omit<MemoryModelUsageSnapshot, "at"> & { at?: string }): void {
+    if (this.runtimeState) {
+      this.runtimeState = {
+        ...this.runtimeState,
+        modelUsage: {
+          ...this.runtimeState.modelUsage,
+          [action]: {
+            ...usage,
+            at: usage.at ?? new Date(this.now()).toISOString(),
+          },
+        },
+      };
+    }
+  }
+
   getRecallDebug(): RecallDebugSnapshot | undefined {
     return this.lastRecallDebug;
   }
@@ -96,7 +133,7 @@ export class MemoryEngine {
       case "memory:recall-debug":
         return this.renderRecallDebugReport();
       case "memory:dream":
-        return this.renderReportOnlyAction("dream maintenance");
+        return this.renderDreamReport();
       case "memory:reindex":
         return this.renderRuntimeActionUnavailable("reindex");
       case "memory:prune":
@@ -123,9 +160,11 @@ export class MemoryEngine {
       `- indexedRecallEntries: ${sumCounts(this.runtimeState.indexedRecallEntryCounts)}`,
       `- selectedRecallBodies: ${this.recallEntries.length}`,
       `- recallWarnings: ${this.runtimeState.recallWarnings.length}`,
+      `- configWarnings: ${this.runtimeState.configWarnings?.length ?? 0}`,
       "- activeStores:",
       ...formatStoreLines(this.runtimeState),
       `- lastDreamAt: ${this.runtimeState.lastDreamAt ?? "(never)"}`,
+      `- lastDream: ${formatDreamOutcome(this.runtimeState.lastDream)}`,
       `- lastPersistence: ${formatPersistenceOutcome(this.runtimeState.lastPersistence)}`,
     ].join("\n");
   }
@@ -140,6 +179,7 @@ export class MemoryEngine {
           indexedRecallEntriesLoaded: this.recallIndexEntries.length,
           selectedRecallBodiesLoaded: this.recallEntries.length,
           recallDebugAvailable: Boolean(this.lastRecallDebug),
+          modelUsage: this.runtimeState?.modelUsage ?? {},
         },
         null,
         2,
@@ -176,7 +216,10 @@ export class MemoryEngine {
     if (!this.runtimeState) return "pi-agent-memory models: no runtime state recorded yet.";
     return [
       "pi-agent-memory models",
-      ...Object.entries(this.runtimeState.modelChains).map(([action, chain]) => `- ${action}: ${chain.length > 0 ? chain.join(" -> ") : "(session model fallback only)"}`),
+      ...Object.entries(this.runtimeState.modelChains).map(([action, chain]) => {
+        const usage = this.runtimeState?.modelUsage[action as MemoryActionName];
+        return `- ${action}: ${chain.length > 0 ? chain.join(" -> ") : "(session model fallback only)"}${usage ? `; ${formatModelUsage(usage)}` : "; lastUsed=(none)"}`;
+      }),
     ].join("\n");
   }
 
@@ -189,6 +232,7 @@ export class MemoryEngine {
       `- recall.maxInjected: ${this.runtimeState.recall.maxInjected}`,
       `- recall.maxReminderChars: ${this.runtimeState.recall.maxReminderChars}`,
       `- recallWarnings: ${this.runtimeState.recallWarnings.length}`,
+      `- configWarnings: ${this.runtimeState.configWarnings?.length ?? 0}`,
       `- dream.minHoursBetweenRuns: ${this.runtimeState.dream.minHoursBetweenRuns}`,
       `- dream.minMutations: ${this.runtimeState.dream.minMutations}`,
       `- dream.minSessions: ${this.runtimeState.dream.minSessions}`,
@@ -216,12 +260,22 @@ export class MemoryEngine {
     ].join("\n");
   }
 
-  private renderReportOnlyAction(action: string): string {
+  private renderDreamReport(): string {
+    if (!this.runtimeState) return "pi-agent-memory dream: no runtime state recorded yet.";
+    if (!this.runtimeState.lastDream) {
+      return [
+        "pi-agent-memory dream maintenance",
+        "No dream pass has completed in this runtime yet.",
+        `Selected recall bodies loaded from the last recall: ${this.recallEntries.length}`,
+      ].join("\n");
+    }
+    const archived = this.runtimeState.lastDream.results.reduce((total, store) => total + store.archivedFiles.length, 0);
     return [
-      `pi-agent-memory ${action}`,
-      `Manual ${action} is not wired to mutate stores yet.`,
-      "This command is currently report-only; no files were changed.",
-      `Selected recall bodies loaded from the last recall: ${this.recallEntries.length}`,
+      "pi-agent-memory dream maintenance",
+      `- last dream source: ${this.runtimeState.lastDream.source}`,
+      `- lastDreamAt: ${this.runtimeState.lastDream.dreamAt}`,
+      `- archivedFiles: ${archived}`,
+      `- warnings: ${this.runtimeState.lastDream.warnings.length}`,
     ].join("\n");
   }
 }
@@ -241,4 +295,18 @@ function formatPersistenceOutcome(outcome: PersistenceOutcome | undefined): stri
   if (!outcome) return "(none)";
   const model = outcome.usedModelRef ? ` via ${outcome.usedModelRef}${outcome.usedSessionFallback ? " (session fallback)" : ""}` : "";
   return `${outcome.source}${model}, ${outcome.created} created, ${outcome.updated} updated, ${outcome.skipped} skipped`;
+}
+
+function formatDreamOutcome(outcome: DreamMaintenanceResult | undefined): string {
+  if (!outcome) return "(none)";
+  const model = outcome.usedModelRef ? ` via ${outcome.usedModelRef}${outcome.usedSessionFallback ? " (session fallback)" : ""}` : "";
+  const archived = outcome.results.reduce((total, store) => total + store.archivedFiles.length, 0);
+  return `${outcome.source}${model}, ${archived} archived, ${outcome.warnings.length} warnings`;
+}
+
+function formatModelUsage(usage: MemoryModelUsageSnapshot): string {
+  if (usage.fallback) {
+    return `lastUsed=(fallback); fallback=${usage.fallbackReason ?? "deterministic"}; at=${usage.at}`;
+  }
+  return `lastUsed=${usage.usedModelRef ?? "(unknown)"}${usage.usedSessionFallback ? " (session fallback)" : ""}; at=${usage.at}`;
 }

@@ -80,4 +80,21 @@ assert.equal(untrusted.config.memory.recall.maxReminderChars, 2000);
 assert.equal(untrusted.config.memory.dream.minSessions, 3);
 assert.deepEqual(untrusted.sources, [join(agentDir, "pi-agent-memory.json")]);
 
+const invalidRoot = mkdtempSync(join(tmpdir(), "pi-agent-memory-invalid-config-"));
+const invalidAgentDir = join(invalidRoot, "agent");
+const invalidCwd = join(invalidRoot, "project");
+mkdirSync(invalidAgentDir, { recursive: true });
+mkdirSync(join(invalidCwd, ".pi"), { recursive: true });
+writeFileSync(join(invalidAgentDir, "pi-agent-memory.json"), "{ invalid json");
+writeFileSync(join(invalidCwd, ".pi", "pi-agent-memory.json"), JSON.stringify({ memory: { recall: { maxInjected: 2 } } }));
+const invalidLoaded = loadMemoryConfig(invalidCwd, invalidAgentDir);
+assert.equal(invalidLoaded.config.memory.recall.maxCandidates, DEFAULT_MEMORY_CONFIG.memory.recall.maxCandidates);
+assert.equal(invalidLoaded.config.memory.recall.maxInjected, 2);
+assert.equal(invalidLoaded.warnings.length, 1);
+assert.match(invalidLoaded.warnings[0], /failed to parse/);
+assert.deepEqual(invalidLoaded.sources, [
+  join(invalidAgentDir, "pi-agent-memory.json"),
+  join(invalidCwd, ".pi", "pi-agent-memory.json"),
+]);
+
 console.log("config tests passed");

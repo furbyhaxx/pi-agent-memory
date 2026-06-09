@@ -42,4 +42,5 @@ export interface PiAgentMemoryConfig {
 export interface LoadedMemoryConfig {
   config: PiAgentMemoryConfig;
   sources: string[];
+  warnings: string[];
 }

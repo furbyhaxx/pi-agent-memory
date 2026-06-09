@@ -61,6 +61,19 @@ engine.noteRuntimeState({
     dream: [],
     stalenessVerification: [],
   },
+  modelUsage: {
+    recallSelection: {
+      usedModelRef: "anthropic/claude-sonnet-4",
+      usedSessionFallback: false,
+      fallback: false,
+      at: "2026-06-09T12:00:00.000Z",
+    },
+    dream: {
+      fallback: true,
+      fallbackReason: "dream chain not configured; used deterministic maintenance",
+      at: "2026-06-09T12:00:00.000Z",
+    },
+  },
   lastDreamAt: undefined,
   lastPersistence: {
     source: "deterministic",
@@ -101,6 +114,9 @@ assert.equal(engine.renderInspectReport().includes("lastPersistence"), true);
 assert.equal(engine.renderRecallDebugReport().includes("prefer-short-commit-messages.md"), true);
 assert.equal(engine.renderProjectIdReport().includes("github.com/furbyhaxx/pi-agent-memory"), true);
 assert.equal(engine.renderModelsReport().includes("recallSelection: anthropic/claude-sonnet-4"), true);
+assert.equal(engine.renderModelsReport().includes("lastUsed=anthropic/claude-sonnet-4"), true);
+assert.equal(engine.renderModelsReport().includes("dream:"), true);
+assert.equal(engine.renderModelsReport().includes("fallback=dream chain not configured"), true);
 assert.equal(engine.renderConfigReport().includes("recall.maxCandidates: 8"), true);
 assert.equal(engine.renderConfigReport().includes("recall.maxReminderChars: 6000"), true);
 assert.equal(engine.renderRecallDebugReport().includes("runtimeWarnings"), true);
@@ -113,6 +129,14 @@ const distinctReports = new Set(
   ),
 );
 assert.equal(distinctReports.size, 6);
-assert.equal(engine.renderCommandReport("memory:dream").includes("no files were changed"), true);
+engine.noteDreamOutcome({
+  dreamAt: "2026-06-09T12:30:00.000Z",
+  source: "deterministic",
+  results: [],
+  warnings: [],
+  storeSummaries: [],
+  transcriptPreviews: [],
+});
+assert.equal(engine.renderCommandReport("memory:dream").includes("last dream source: deterministic"), true);
 
 console.log("engine tests passed");

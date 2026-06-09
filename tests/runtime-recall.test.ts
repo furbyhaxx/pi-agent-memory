@@ -121,4 +121,106 @@ assert.equal(prepared.reminder.includes("Fresh runtime body loaded after index r
 assert.equal(engine.getRecallIndexEntries().some((entry) => entry.fileName === "fresh-runtime.md"), true);
 assert.equal(engine.getRecallEntries().some((entry) => entry.fileName === "fresh-runtime.md"), true);
 
+files.set(
+  join(personalShared, "MEMORY.md"),
+  [
+    `- [Short commits](short-commits.md) — keep commit messages concise`,
+    `- [Local API port](local-api-port.md) — localhost API runs on 4010`,
+  ].join("\n"),
+);
+files.set(
+  join(personalShared, "local-api-port.md"),
+  `---\nname: local-api-port\ndescription: Local API port\nmetadata: {}\n---\nThe local API runs on http://localhost:4010.`,
+);
+const modelEngine = new MemoryEngine();
+modelEngine.noteRuntimeState({
+  cwd: "/repo",
+  hostId: "host-a",
+  projectFingerprint: "repo",
+  projectId: "project-a",
+  projectTrusted: true,
+  sharedPortable: false,
+  configSources: [],
+  activeStorePaths: { personalShared, personalLocal },
+  indexedRecallEntryCounts: {},
+  recallWarnings: [],
+  recall: DEFAULT_MEMORY_CONFIG.memory.recall,
+  dream: DEFAULT_MEMORY_CONFIG.memory.dream,
+  modelChains: DEFAULT_MEMORY_CONFIG.memory.modelChains,
+  modelUsage: {},
+});
+const modelPrepared = await prepareRecallRuntimeInjection({
+  currentRuntime: {
+    config: {
+      memory: {
+        ...DEFAULT_MEMORY_CONFIG.memory,
+        modelChains: {
+          ...DEFAULT_MEMORY_CONFIG.memory.modelChains,
+          recallSelection: ["test/selection"],
+          recallSynthesis: ["test/synthesis"],
+        },
+      },
+    },
+    stores,
+    hostId: "host-a",
+    projectId: "project-a",
+    recallIndexEntries: [],
+    recallWarnings: [],
+  },
+  backend,
+  engine: modelEngine,
+  userPrompt: "localhost API",
+  recallSelectionRunner: async () => ({ fileNames: ["local-api-port.md"], usedModelRef: "test/selection", usedSessionFallback: false }),
+  recallSynthesisRunner: async (selected) => ({ text: `MODEL SYNTHESIS: ${selected.map((entry) => entry.fileName).join(",")}`, usedModelRef: "test/synthesis", usedSessionFallback: false }),
+});
+assert.equal(modelPrepared.reminder, "MODEL SYNTHESIS: local-api-port.md");
+assert.deepEqual(modelEngine.getRecallDebug()?.selected, ["local-api-port.md"]);
+assert.equal(modelEngine.getRuntimeState()?.modelUsage.recallSelection?.usedModelRef, "test/selection");
+assert.equal(modelEngine.getRuntimeState()?.modelUsage.recallSynthesis?.usedModelRef, "test/synthesis");
+
+const fallbackEngine = new MemoryEngine();
+fallbackEngine.noteRuntimeState({
+  cwd: "/repo",
+  hostId: "host-a",
+  projectFingerprint: "repo",
+  projectId: "project-a",
+  projectTrusted: true,
+  sharedPortable: false,
+  configSources: [],
+  activeStorePaths: { personalShared, personalLocal },
+  indexedRecallEntryCounts: {},
+  recallWarnings: [],
+  recall: DEFAULT_MEMORY_CONFIG.memory.recall,
+  dream: DEFAULT_MEMORY_CONFIG.memory.dream,
+  modelChains: DEFAULT_MEMORY_CONFIG.memory.modelChains,
+  modelUsage: {},
+});
+const fallbackPrepared = await prepareRecallRuntimeInjection({
+  currentRuntime: {
+    config: {
+      memory: {
+        ...DEFAULT_MEMORY_CONFIG.memory,
+        modelChains: {
+          ...DEFAULT_MEMORY_CONFIG.memory.modelChains,
+          recallSelection: ["test/selection"],
+        },
+      },
+    },
+    stores,
+    hostId: "host-a",
+    projectId: "project-a",
+    recallIndexEntries: [],
+    recallWarnings: [],
+  },
+  backend,
+  engine: fallbackEngine,
+  userPrompt: "short commit",
+  recallSelectionRunner: async () => {
+    throw new Error("selection unavailable");
+  },
+});
+assert.equal(fallbackPrepared.reminder.includes("Keep commit messages short"), true);
+assert.equal(fallbackEngine.getRuntimeState()?.modelUsage.recallSelection?.fallback, true);
+assert.equal(fallbackEngine.getRuntimeState()?.recallWarnings.some((warning) => warning.includes("selection unavailable")), true);
+
 console.log("runtime recall tests passed");

@@ -92,6 +92,20 @@ export async function touchStoreMaintenance(args: {
   }));
 }
 
+export async function touchStoreDream(args: {
+  backend: MemoryBackend;
+  storeDir: string;
+  context: StoreMetadataContext;
+  at: string;
+}): Promise<StoreMetadataUpdateResult> {
+  return updateStoreMetadata(args, (metadata) => ({
+    ...metadata,
+    lastDreamAt: args.at,
+    sessionCountSinceLastDream: 0,
+    mutationCountSinceLastDream: 0,
+  }));
+}
+
 export async function updateStoreMetadata(
   args: {
     backend: MemoryBackend;

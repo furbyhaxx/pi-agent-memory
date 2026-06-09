@@ -1,4 +1,4 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getAgentDir, hasProjectTrustInputs, ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 import { execFileSync } from "node:child_process";
 import { hostname } from "node:os";
@@ -6,16 +6,17 @@ import { basename, join, resolve as resolvePath } from "node:path";
 import { createFsMemoryBackend, type MemoryBackend } from "./backend.ts";
 import { loadMemoryConfig } from "./config.ts";
 import { registerMemoryCommands } from "./commands.ts";
+import { runDreamMaintenance, runDreamPlanningWithModelRouter, shouldRunDream, type DreamMaintenanceResult } from "./dream.ts";
 import { MemoryEngine, type MemoryStoreKey } from "./engine.ts";
 import { normalizeGitRemote, resolveHostId, resolveProjectFingerprint, resolveStableProjectId } from "./identity.ts";
 import { isSafeMemoryFileName, parseMemoryFile, parseMemoryIndexWithWarnings } from "./memory-files.ts";
 import { pruneActiveStores, reindexActiveStores, renderPruneReport, renderReindexReport } from "./maintenance.ts";
 import { exchangeTextFromMessages, persistExchangeMemories, runSaveExtractionWithModelRouter } from "./persistence.ts";
-import { buildRecallDebugSnapshot, renderRecallReminder, selectRecallCandidates, type RecallEntry, type RecallIndexEntry } from "./recall.ts";
+import { buildRecallDebugSnapshot, enforceMaxReminderChars, renderRecallReminder, runRecallSelectionWithModelRouter, runRecallSynthesisWithModelRouter, selectRecallCandidates, type RecallEntry, type RecallIndexEntry } from "./recall.ts";
 import { listActiveStores, resolveStorePaths, type ResolvedStorePaths } from "./stores.ts";
 import { renderMemorySearchReport, searchMemoryStores } from "./search.ts";
-import { incrementStoreSessionCount, type StoreMetadata } from "./store-metadata.ts";
-import type { PiAgentMemoryConfig } from "./types.ts";
+import { incrementStoreSessionCount, readStoreMetadata, type StoreMetadata } from "./store-metadata.ts";
+import type { MemoryActionName, PiAgentMemoryConfig } from "./types.ts";
 
 export interface CurrentRuntime {
   config: PiAgentMemoryConfig;
@@ -46,7 +47,7 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
   const engine = new MemoryEngine();
   const backend = createFsMemoryBackend();
   let currentRuntime: CurrentRuntime | undefined;
-  registerMemoryCommands(pi, engine, async (command, args) => {
+  registerMemoryCommands(pi, engine, async (command, args, ctx) => {
     if (command === "memory:search") {
       if (!currentRuntime) return "pi-agent-memory search: no runtime state recorded yet.";
       const result = await searchMemoryStores({ backend, stores: currentRuntime.stores, query: args });
@@ -75,6 +76,12 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
       });
       currentRuntime = await refreshRecallRuntime({ currentRuntime, backend, engine });
       return renderPruneReport(result);
+    }
+    if (command === "memory:dream") {
+      if (!currentRuntime) return "pi-agent-memory dream: no runtime state recorded yet.";
+      const result = await executeDreamPass({ currentRuntime, backend, engine, ctx, transcriptDir: join(getAgentDir(), "sessions") });
+      currentRuntime = await refreshRecallRuntime({ currentRuntime, backend, engine });
+      return renderDreamCommandReport(result);
     }
     return engine.renderCommandReport(command);
   });
@@ -111,7 +118,7 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
     const normalizedRemote = resolveGitOrigin(cwd);
     const projectFingerprint = resolveProjectFingerprint({ normalizedRemote, cwd });
     const projectId = resolveStableProjectId({
-      registryPath: join(agentDir, "pi-agent-memory", "projects.json"),
+      registryPath: join(agentDir, "pi-agent-memory", "registry", "projects.json"),
       fingerprint: projectFingerprint,
       suggestedId: suggestProjectId(projectFingerprint, cwd),
     });
@@ -138,26 +145,37 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
       projectTrusted,
       sharedPortable: stores.sharedPortable,
       configSources: configResult.sources,
+      configWarnings: configResult.warnings,
       activeStorePaths: toActiveStorePaths(stores),
       indexedRecallEntryCounts: loadedIndex.counts,
       recallWarnings: loadedIndex.warnings,
       recall: configResult.config.memory.recall,
       dream: configResult.config.memory.dream,
       modelChains: configResult.config.memory.modelChains,
+      modelUsage: {},
       lastDreamAt: latestMetadataTimestamp(storeMetadata.metadata, "lastDreamAt") ?? undefined,
     });
     engine.updateRecallIndexEntries(loadedIndex.entries, loadedIndex.counts, recallWarnings);
     engine.updateLoadedRecallEntries([]);
     currentRuntime = { config: configResult.config, stores, hostId, projectId, recallIndexEntries: loadedIndex.entries, recallWarnings };
+    if (isDreamDue({ metadata: storeMetadata.metadata, config: configResult.config, nowMs: engine.getNow() })) {
+      const result = await executeDreamPass({ currentRuntime, backend, engine, ctx, transcriptDir: join(agentDir, "sessions") });
+      currentRuntime = await refreshRecallRuntime({ currentRuntime, backend, engine });
+      if (ctx.hasUI) ctx.ui.setStatus("pi-agent-memory", `dream completed: ${result.source}`);
+    }
   });
 
-  pi.on("before_agent_start", async (event, _ctx) => {
+  pi.on("before_agent_start", async (event, ctx) => {
     if (!currentRuntime) return undefined;
     const prepared = await prepareRecallRuntimeInjection({
       currentRuntime,
       backend,
       engine,
       userPrompt: event.prompt,
+      sessionModelRef: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined,
+      modelRegistry: ctx.modelRegistry,
+      signal: ctx.signal,
+      now: () => engine.getNow(),
     });
     currentRuntime = prepared.currentRuntime;
     if (!prepared.reminder) return undefined;
@@ -189,7 +207,14 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
       llmExtractor,
     });
     engine.notePersistenceOutcome(outcome);
+    noteModelUsageFromOutcome(engine, "saveExtraction", saveExtractionChain, outcome);
     currentRuntime = await refreshRecallRuntime({ currentRuntime, backend, engine });
+    const metadata = await readActiveStoreMetadata({ backend, stores: currentRuntime.stores });
+    if (isDreamDue({ metadata: metadata.metadata, config: currentRuntime.config, nowMs: engine.getNow() })) {
+      const dream = await executeDreamPass({ currentRuntime, backend, engine, ctx, transcriptDir: join(getAgentDir(), "sessions") });
+      currentRuntime = await refreshRecallRuntime({ currentRuntime, backend, engine });
+      if (ctx.hasUI) ctx.ui.setStatus("pi-agent-memory", `dream completed: ${dream.source}`);
+    }
     if (ctx.hasUI && outcome.created + outcome.updated > 0) {
       ctx.ui.setStatus("pi-agent-memory", `memory saved: ${outcome.created} created, ${outcome.updated} updated`);
     }
@@ -314,6 +339,12 @@ export async function prepareRecallRuntimeInjection(args: {
   backend: MemoryBackend;
   engine?: MemoryEngine;
   userPrompt: string;
+  sessionModelRef?: string;
+  modelRegistry?: ExtensionContext["modelRegistry"];
+  signal?: AbortSignal;
+  now?: () => number;
+  recallSelectionRunner?: (candidates: LoadedRecallIndexEntry[]) => Promise<{ fileNames: string[]; usedModelRef?: string; usedSessionFallback?: boolean }>;
+  recallSynthesisRunner?: (selected: RecallEntry[]) => Promise<{ text: string; usedModelRef?: string; usedSessionFallback?: boolean }>;
 }): Promise<{ currentRuntime: CurrentRuntime; reminder: string }> {
   const loadedIndex = await loadRecallIndexFromStores(args.currentRuntime.stores, args.backend);
   const currentRuntime: CurrentRuntime = {
@@ -328,10 +359,80 @@ export async function prepareRecallRuntimeInjection(args: {
     maxCandidates: recall.maxCandidates,
     maxInjected: recall.maxInjected,
   });
-  const loaded = await loadSelectedRecallEntriesFromStores(selection.selected, args.backend);
+  let selected = selection.selected;
+  const warnings = [...loadedIndex.warnings];
+  const selectionChain = currentRuntime.config.memory.modelChains.recallSelection;
+  const selectionRunner = args.recallSelectionRunner ?? (selectionChain.length > 0 && args.modelRegistry
+    ? (candidates: LoadedRecallIndexEntry[]) => runRecallSelectionWithModelRouter({
+      userPrompt: args.userPrompt,
+      candidates,
+      configuredChain: selectionChain,
+      sessionModelRef: args.sessionModelRef,
+      modelRegistry: args.modelRegistry!,
+      signal: args.signal,
+      now: args.now,
+    })
+    : undefined);
+  if (selectionRunner && selection.shortlist.length > 0) {
+    try {
+      const modelSelection = await selectionRunner(selection.shortlist.map((item) => item.entry));
+      const selectedNames = new Set(modelSelection.fileNames);
+      const modelSelected = selection.shortlist
+        .map((item) => item.entry)
+        .filter((entry) => selectedNames.has(entry.fileName))
+        .slice(0, recall.maxInjected);
+      if (modelSelected.length > 0) selected = modelSelected;
+      args.engine?.noteModelUsage("recallSelection", {
+        usedModelRef: modelSelection.usedModelRef,
+        usedSessionFallback: modelSelection.usedSessionFallback,
+        fallback: false,
+      });
+    } catch (error) {
+      const reason = `recallSelection model failed; used deterministic fallback: ${error instanceof Error ? error.message : String(error)}`;
+      warnings.push(reason);
+      args.engine?.noteModelUsage("recallSelection", { fallback: true, fallbackReason: reason });
+    }
+  } else {
+    args.engine?.noteModelUsage("recallSelection", { fallback: true, fallbackReason: "recallSelection chain not configured; used deterministic selection" });
+  }
+
+  const loaded = await loadSelectedRecallEntriesFromStores(selected, args.backend);
+  warnings.push(...loaded.warnings);
   args.engine?.updateLoadedRecallEntries(loaded.entries);
-  args.engine?.updateRecallIndexEntries(loadedIndex.entries, loadedIndex.counts, [...loadedIndex.warnings, ...loaded.warnings]);
-  const reminder = renderRecallReminder(loaded.entries, recall.maxReminderChars).trim();
+  args.engine?.updateRecallIndexEntries(loadedIndex.entries, loadedIndex.counts, warnings);
+
+  let reminder = renderRecallReminder(loaded.entries, recall.maxReminderChars).trim();
+  const synthesisChain = currentRuntime.config.memory.modelChains.recallSynthesis;
+  const synthesisRunner = args.recallSynthesisRunner ?? (synthesisChain.length > 0 && args.modelRegistry
+    ? (selectedEntries: RecallEntry[]) => runRecallSynthesisWithModelRouter({
+      userPrompt: args.userPrompt,
+      entries: selectedEntries,
+      configuredChain: synthesisChain,
+      sessionModelRef: args.sessionModelRef,
+      modelRegistry: args.modelRegistry!,
+      signal: args.signal,
+      now: args.now,
+    })
+    : undefined);
+  if (synthesisRunner && loaded.entries.length > 0) {
+    try {
+      const synthesized = await synthesisRunner(loaded.entries);
+      reminder = enforceMaxReminderChars(synthesized.text, recall.maxReminderChars).trim();
+      args.engine?.noteModelUsage("recallSynthesis", {
+        usedModelRef: synthesized.usedModelRef,
+        usedSessionFallback: synthesized.usedSessionFallback,
+        fallback: false,
+      });
+    } catch (error) {
+      const reason = `recallSynthesis model failed; used deterministic fallback: ${error instanceof Error ? error.message : String(error)}`;
+      warnings.push(reason);
+      args.engine?.noteModelUsage("recallSynthesis", { fallback: true, fallbackReason: reason });
+      args.engine?.updateRecallIndexEntries(loadedIndex.entries, loadedIndex.counts, warnings);
+    }
+  } else {
+    args.engine?.noteModelUsage("recallSynthesis", { fallback: true, fallbackReason: "recallSynthesis chain not configured; used deterministic synthesis" });
+  }
+
   args.engine?.noteRecallDebug(buildRecallDebugSnapshot({
     userPrompt: args.userPrompt,
     shortlist: selection.shortlist,
@@ -406,4 +507,96 @@ export async function loadSelectedRecallEntriesFromStores(
     }
   }
   return { entries, warnings };
+}
+
+async function executeDreamPass(args: {
+  currentRuntime: CurrentRuntime;
+  backend: MemoryBackend;
+  engine: MemoryEngine;
+  ctx: Pick<ExtensionContext, "model" | "modelRegistry" | "signal">;
+  transcriptDir?: string;
+}): Promise<DreamMaintenanceResult> {
+  const dreamChain = args.currentRuntime.config.memory.modelChains.dream;
+  const result = await runDreamMaintenance({
+    backend: args.backend,
+    stores: args.currentRuntime.stores,
+    hostId: args.currentRuntime.hostId,
+    projectId: args.currentRuntime.projectId,
+    now: () => args.engine.getNow(),
+    transcriptDir: args.transcriptDir,
+    dreamPlanner: dreamChain.length > 0
+      ? (prompt) => runDreamPlanningWithModelRouter({
+        prompt,
+        configuredChain: dreamChain,
+        sessionModelRef: args.ctx.model ? `${args.ctx.model.provider}/${args.ctx.model.id}` : undefined,
+        modelRegistry: args.ctx.modelRegistry,
+        signal: args.ctx.signal,
+        now: () => args.engine.getNow(),
+      })
+      : undefined,
+  });
+  args.engine.noteDreamOutcome(result);
+  noteModelUsageFromOutcome(args.engine, "dream", dreamChain, result);
+  return result;
+}
+
+function noteModelUsageFromOutcome(
+  engine: MemoryEngine,
+  action: MemoryActionName,
+  configuredChain: string[],
+  outcome: { source?: string; usedModelRef?: string; usedSessionFallback?: boolean; warnings?: string[] },
+): void {
+  if (outcome.usedModelRef) {
+    engine.noteModelUsage(action, {
+      usedModelRef: outcome.usedModelRef,
+      usedSessionFallback: outcome.usedSessionFallback,
+      fallback: false,
+    });
+    return;
+  }
+  const reason = outcome.source?.includes("fallback")
+    ? (outcome.warnings?.[0] ?? `${action} model failed; used deterministic fallback`)
+    : configuredChain.length === 0
+      ? `${action} chain not configured; used deterministic behavior`
+      : `${action} model unavailable; used deterministic fallback`;
+  engine.noteModelUsage(action, { fallback: true, fallbackReason: reason });
+}
+
+async function readActiveStoreMetadata(args: {
+  backend: MemoryBackend;
+  stores: ResolvedStorePaths;
+}): Promise<{ metadata: StoreMetadata[]; warnings: string[] }> {
+  const metadata: StoreMetadata[] = [];
+  const warnings: string[] = [];
+  for (const store of listActiveStores(args.stores)) {
+    const result = await readStoreMetadata({ backend: args.backend, storeDir: store.path });
+    if (result.metadata) metadata.push(result.metadata);
+    warnings.push(...result.warnings.map((warning) => `${store.key}/${warning}`));
+  }
+  return { metadata, warnings };
+}
+
+function isDreamDue(args: { metadata: StoreMetadata[]; config: PiAgentMemoryConfig; nowMs: number }): boolean {
+  const dream = args.config.memory.dream;
+  return args.metadata.some((metadata) => shouldRunDream({
+    nowMs: args.nowMs,
+    lastDreamAtMs: metadata.lastDreamAt ? Date.parse(metadata.lastDreamAt) : 0,
+    sessionCountSinceLastDream: metadata.sessionCountSinceLastDream,
+    mutationCountSinceLastDream: metadata.mutationCountSinceLastDream,
+    minHoursBetweenRuns: dream.minHoursBetweenRuns,
+    minSessions: dream.minSessions,
+    minMutations: dream.minMutations,
+  }));
+}
+
+function renderDreamCommandReport(result: DreamMaintenanceResult): string {
+  const archived = result.results.reduce((total, store) => total + store.archivedFiles.length, 0);
+  return [
+    "pi-agent-memory dream",
+    `- source: ${result.source}`,
+    `- lastDreamAt: ${result.dreamAt}`,
+    `- archivedFiles: ${archived}`,
+    `- warnings: ${result.warnings.length}`,
+    ...result.warnings.map((warning) => `  warning: ${warning}`),
+  ].join("\n");
 }

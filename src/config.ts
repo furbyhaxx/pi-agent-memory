@@ -37,19 +37,27 @@ export function loadMemoryConfig(
   const projectPath = join(cwd, ".pi", "pi-agent-memory.json");
   const globalConfig = readConfigFile(globalPath);
   const projectTrusted = options.projectTrusted ?? true;
-  const projectConfig = projectTrusted ? readConfigFile(projectPath) : {};
-  const merged = deepMerge(deepMerge(DEFAULT_MEMORY_CONFIG, globalConfig), projectConfig);
+  const projectConfig = projectTrusted ? readConfigFile(projectPath) : { value: {}, warnings: [] };
+  const merged = deepMerge(deepMerge(DEFAULT_MEMORY_CONFIG, globalConfig.value), projectConfig.value);
   return {
     config: sanitizeConfig(merged),
     sources: [globalPath, projectTrusted ? projectPath : undefined]
       .filter((path): path is string => typeof path === "string")
       .filter((path) => existsSync(path)),
+    warnings: [...globalConfig.warnings, ...projectConfig.warnings],
   };
 }
 
-function readConfigFile(path: string): unknown {
-  if (!existsSync(path)) return {};
-  return normalizeAliases(JSON.parse(readFileSync(path, "utf8")));
+function readConfigFile(path: string): { value: unknown; warnings: string[] } {
+  if (!existsSync(path)) return { value: {}, warnings: [] };
+  try {
+    return { value: normalizeAliases(JSON.parse(readFileSync(path, "utf8"))), warnings: [] };
+  } catch (error) {
+    return {
+      value: {},
+      warnings: [`${path}: failed to parse pi-agent-memory config; using defaults for this file: ${error instanceof Error ? error.message : String(error)}`],
+    };
+  }
 }
 
 function sanitizeConfig(value: any): PiAgentMemoryConfig {

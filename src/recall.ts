@@ -1,3 +1,5 @@
+import { completeTextWithFallback, type ModelRouterRegistry } from "./model-router.ts";
+
 export interface RecallIndexEntry {
   storeKind: "shared" | "host-local";
   title: string;
@@ -95,6 +97,68 @@ export function renderRecallReminder(entries: RecallEntry[], maxReminderChars?: 
   return enforceMaxReminderChars(renderDeterministicReminder(entries), maxReminderChars);
 }
 
+export async function runRecallSelectionWithModelRouter(args: {
+  userPrompt: string;
+  candidates: RecallIndexEntry[];
+  configuredChain: string[];
+  sessionModelRef?: string;
+  modelRegistry: ModelRouterRegistry;
+  signal?: AbortSignal;
+  now?: () => number;
+}): Promise<{ fileNames: string[]; usedModelRef: string; usedSessionFallback: boolean }> {
+  const result = await completeTextWithFallback({
+    action: "recallSelection",
+    configuredChain: args.configuredChain,
+    sessionModelRef: args.sessionModelRef,
+    modelRegistry: args.modelRegistry,
+    systemPrompt: [
+      "Select pi-agent-memory files relevant to the user prompt.",
+      "Return strict JSON only: {\"fileNames\":[string]}.",
+      "Only choose file names from the provided candidates.",
+    ].join("\n"),
+    userPrompt: [
+      `User prompt: ${args.userPrompt}`,
+      "Candidates:",
+      ...args.candidates.map((entry) => `- ${entry.fileName}: ${entry.title} — ${entry.hook}`),
+    ].join("\n"),
+    signal: args.signal,
+    now: args.now,
+  });
+  return {
+    fileNames: parseSelectedFileNames(result.text),
+    usedModelRef: result.usedModelRef,
+    usedSessionFallback: result.usedSessionFallback,
+  };
+}
+
+export async function runRecallSynthesisWithModelRouter(args: {
+  userPrompt: string;
+  entries: RecallEntry[];
+  configuredChain: string[];
+  sessionModelRef?: string;
+  modelRegistry: ModelRouterRegistry;
+  signal?: AbortSignal;
+  now?: () => number;
+}): Promise<{ text: string; usedModelRef: string; usedSessionFallback: boolean }> {
+  return completeTextWithFallback({
+    action: "recallSynthesis",
+    configuredChain: args.configuredChain,
+    sessionModelRef: args.sessionModelRef,
+    modelRegistry: args.modelRegistry,
+    systemPrompt: [
+      "Synthesize selected pi-agent-memory entries into a concise runtime reminder.",
+      "Preserve factual details. Do not invent new facts.",
+    ].join("\n"),
+    userPrompt: [
+      `User prompt: ${args.userPrompt}`,
+      "Selected memories:",
+      ...args.entries.map((entry) => `## ${entry.title} (${entry.fileName})\n${entry.description}\n${entry.body}`),
+    ].join("\n\n"),
+    signal: args.signal,
+    now: args.now,
+  });
+}
+
 export function buildRecallDebugSnapshot(args: {
   userPrompt: string;
   shortlist: Array<{ fileName: string; score: number }>;
@@ -113,6 +177,28 @@ export function enforceMaxReminderChars(reminder: string, maxReminderChars?: num
   if (maxReminderChars === undefined) return reminder;
   if (!Number.isFinite(maxReminderChars) || maxReminderChars <= 0) return "";
   return reminder.length > maxReminderChars ? reminder.slice(0, maxReminderChars) : reminder;
+}
+
+function parseSelectedFileNames(raw: string): string[] {
+  const parsed = parseJson(raw);
+  if (Array.isArray(parsed)) return parsed.filter((value): value is string => typeof value === "string");
+  if (isRecord(parsed) && Array.isArray(parsed.fileNames)) return parsed.fileNames.filter((value): value is string => typeof value === "string");
+  throw new Error("recallSelection did not return fileNames");
+}
+
+function parseJson(raw: string): unknown {
+  const trimmed = raw.trim();
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    const match = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i) ?? trimmed.match(/(\{[\s\S]*\}|\[[\s\S]*\])/);
+    if (!match) throw new Error("model returned invalid JSON");
+    return JSON.parse(match[1]);
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function renderDeterministicReminder(entries: RecallEntry[]): string {
