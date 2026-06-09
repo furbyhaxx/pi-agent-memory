@@ -23,12 +23,57 @@ const engine = new MemoryEngine({
 });
 
 engine.noteRuntimeState({
+  cwd: "/repo/pi-agent-memory",
   hostId: "host-a",
+  projectFingerprint: "github.com/furbyhaxx/pi-agent-memory",
   projectId: "pi-agent-memory-main",
+  projectTrusted: true,
   sharedPortable: false,
   configSources: ["/tmp/agent/pi-agent-memory.json"],
+  activeStorePaths: {
+    personalShared: "/tmp/agent/pi-agent-memory/shared-fallback/personal",
+    personalLocal: "/tmp/agent/pi-agent-memory/hosts/host-a/personal",
+    projectShared: "/tmp/agent/pi-agent-memory/shared-fallback/projects/pi-agent-memory-main",
+    projectLocal: "/tmp/agent/pi-agent-memory/hosts/host-a/projects/pi-agent-memory-main",
+  },
+  loadedRecallEntryCounts: {
+    personalShared: 1,
+    personalLocal: 0,
+    projectShared: 2,
+    projectLocal: 0,
+  },
+  recall: {
+    maxCandidates: 8,
+    maxInjected: 5,
+  },
+  dream: {
+    minHoursBetweenRuns: 24,
+    minMutations: 12,
+    minSessions: 3,
+  },
+  modelChains: {
+    recallSelection: ["anthropic/claude-sonnet-4"],
+    recallSynthesis: [],
+    saveExtraction: [],
+    mergeDecision: [],
+    dream: [],
+    stalenessVerification: [],
+  },
   lastDreamAt: undefined,
 });
+engine.updateLoadedRecallEntries(
+  [
+    {
+      storeKind: "shared",
+      title: "Short commits",
+      fileName: "prefer-short-commit-messages.md",
+      hook: "keep commit messages concise",
+      description: "User prefers short commit messages",
+      body: "Keep commit messages short and concrete.",
+    },
+  ],
+  { personalShared: 1 },
+);
 engine.noteRecallDebug({
   prompt: "write a short commit message",
   shortlist: [{ fileName: "prefer-short-commit-messages.md", score: 6 }],
@@ -37,8 +82,20 @@ engine.noteRecallDebug({
 });
 
 assert.equal(engine.renderStatusReport().includes("host-a"), true);
+assert.equal(engine.renderStatusReport().includes("loadedRecallEntries: 1"), true);
 assert.equal(engine.renderRecallDebugReport().includes("prefer-short-commit-messages.md"), true);
+assert.equal(engine.renderProjectIdReport().includes("github.com/furbyhaxx/pi-agent-memory"), true);
+assert.equal(engine.renderModelsReport().includes("recallSelection: anthropic/claude-sonnet-4"), true);
+assert.equal(engine.renderConfigReport().includes("recall.maxCandidates: 8"), true);
 assert.equal(engine.shouldUseProjectMemory({ trustedProject: false, projectId: "pi-agent-memory-main" }), false);
 assert.equal(engine.shouldUseProjectMemory({ trustedProject: true, projectId: "pi-agent-memory-main" }), true);
+
+const distinctReports = new Set(
+  ["memory:status", "memory:inspect", "memory:recall-debug", "memory:project-id", "memory:models", "memory:config"].map((command) =>
+    engine.renderCommandReport(command),
+  ),
+);
+assert.equal(distinctReports.size, 6);
+assert.equal(engine.renderCommandReport("memory:dream").includes("no files were changed"), true);
 
 console.log("engine tests passed");

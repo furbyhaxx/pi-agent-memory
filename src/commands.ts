@@ -2,16 +2,16 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { MemoryEngine } from "./engine.ts";
 
 export const MEMORY_COMMAND_SPECS = [
-  { name: "memory:status", description: "Show active stores, host/project identity, and dream state." },
-  { name: "memory:inspect", description: "Show the current in-memory runtime snapshot." },
-  { name: "memory:search", description: "Search loaded memories and index hooks." },
-  { name: "memory:recall-debug", description: "Show shortlist, selected memories, and injected reminder text." },
-  { name: "memory:dream", description: "Force a full dream pass for active stores." },
-  { name: "memory:reindex", description: "Rebuild MEMORY.md from active memory files." },
-  { name: "memory:prune", description: "Run deterministic maintenance and pruning." },
-  { name: "memory:project-id", description: "Show project fingerprint inputs and resolved project id." },
-  { name: "memory:models", description: "Show configured per-action model chains." },
-  { name: "memory:config", description: "Show merged memory config and source files." },
+  { name: "memory:status", description: "Report active stores, host/project identity, loaded recall counts, and dream state." },
+  { name: "memory:inspect", description: "Report the current in-memory runtime snapshot without changing files." },
+  { name: "memory:search", description: "Report loaded recall availability; manual search is not implemented yet." },
+  { name: "memory:recall-debug", description: "Report the last recall shortlist, selected memories, and reminder text." },
+  { name: "memory:dream", description: "Report dream-maintenance wiring status; does not mutate stores yet." },
+  { name: "memory:reindex", description: "Report reindex wiring status; does not rebuild files yet." },
+  { name: "memory:prune", description: "Report prune wiring status; does not mutate stores yet." },
+  { name: "memory:project-id", description: "Report project fingerprint inputs and resolved project id." },
+  { name: "memory:models", description: "Report configured per-action model chains." },
+  { name: "memory:config", description: "Report merged memory config values and source files." },
 ] as const;
 
 export function registerMemoryCommands(pi: ExtensionAPI, engine: MemoryEngine): void {
@@ -19,7 +19,7 @@ export function registerMemoryCommands(pi: ExtensionAPI, engine: MemoryEngine): 
     pi.registerCommand(spec.name, {
       description: spec.description,
       handler: async (_args, ctx) => {
-        const body = spec.name === "memory:recall-debug" ? engine.renderRecallDebugReport() : engine.renderStatusReport();
+        const body = engine.renderCommandReport(spec.name);
         pi.sendMessage(
           {
             customType: "pi-agent-memory/command-report",

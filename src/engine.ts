@@ -1,16 +1,28 @@
-import type { RecallDebugSnapshot } from "./recall.ts";
+import type { RecallDebugSnapshot, RecallEntry } from "./recall.ts";
+import type { MemoryDreamConfig, MemoryModelChains, MemoryRecallConfig } from "./types.ts";
+
+export type MemoryStoreKey = "personalShared" | "personalLocal" | "projectShared" | "projectLocal";
 
 export interface MemoryRuntimeState {
+  cwd: string;
   hostId: string;
-  projectId?: string;
+  projectFingerprint: string;
+  projectId: string;
+  projectTrusted: boolean;
   sharedPortable: boolean;
   configSources: string[];
+  activeStorePaths: Partial<Record<MemoryStoreKey, string>>;
+  loadedRecallEntryCounts: Partial<Record<MemoryStoreKey, number>>;
+  recall: MemoryRecallConfig;
+  dream: MemoryDreamConfig;
+  modelChains: MemoryModelChains;
   lastDreamAt?: string;
 }
 
 export class MemoryEngine {
   private lastRecallDebug: RecallDebugSnapshot | undefined;
   private runtimeState: MemoryRuntimeState | undefined;
+  private recallEntries: RecallEntry[] = [];
   private readonly now: () => number;
 
   constructor(args: { now?: () => number } = {}) {
@@ -21,6 +33,20 @@ export class MemoryEngine {
     this.runtimeState = state;
   }
 
+  updateLoadedRecallEntries(entries: RecallEntry[], counts: Partial<Record<MemoryStoreKey, number>>): void {
+    this.recallEntries = [...entries];
+    if (this.runtimeState) {
+      this.runtimeState = {
+        ...this.runtimeState,
+        loadedRecallEntryCounts: { ...counts },
+      };
+    }
+  }
+
+  getRecallEntries(): RecallEntry[] {
+    return [...this.recallEntries];
+  }
+
   noteRecallDebug(snapshot: RecallDebugSnapshot): void {
     this.lastRecallDebug = snapshot;
   }
@@ -29,8 +55,39 @@ export class MemoryEngine {
     return this.lastRecallDebug;
   }
 
+  getRuntimeState(): MemoryRuntimeState | undefined {
+    return this.runtimeState;
+  }
+
   shouldUseProjectMemory(args: { trustedProject: boolean; projectId?: string }): boolean {
     return args.trustedProject && Boolean(args.projectId);
+  }
+
+  renderCommandReport(command: string): string {
+    switch (command) {
+      case "memory:status":
+        return this.renderStatusReport();
+      case "memory:inspect":
+        return this.renderInspectReport();
+      case "memory:search":
+        return this.renderSearchReport();
+      case "memory:recall-debug":
+        return this.renderRecallDebugReport();
+      case "memory:dream":
+        return this.renderReportOnlyAction("dream maintenance");
+      case "memory:reindex":
+        return this.renderReportOnlyAction("reindexing");
+      case "memory:prune":
+        return this.renderReportOnlyAction("pruning");
+      case "memory:project-id":
+        return this.renderProjectIdReport();
+      case "memory:models":
+        return this.renderModelsReport();
+      case "memory:config":
+        return this.renderConfigReport();
+      default:
+        return `Unknown pi-agent-memory command: ${command}`;
+    }
   }
 
   renderStatusReport(): string {
@@ -38,10 +95,29 @@ export class MemoryEngine {
     return [
       "pi-agent-memory status",
       `- hostId: ${this.runtimeState.hostId}`,
-      `- projectId: ${this.runtimeState.projectId ?? "(none)"}`,
+      `- projectId: ${this.runtimeState.projectId}`,
+      `- projectMemory: ${this.runtimeState.projectTrusted ? "enabled" : "disabled (project trust not granted by pi-agent-memory)"}`,
       `- sharedPortable: ${this.runtimeState.sharedPortable}`,
-      `- configSources: ${this.runtimeState.configSources.join(", ") || "(none)"}`,
+      `- loadedRecallEntries: ${sumCounts(this.runtimeState.loadedRecallEntryCounts)}`,
+      "- activeStores:",
+      ...formatStoreLines(this.runtimeState),
       `- lastDreamAt: ${this.runtimeState.lastDreamAt ?? "(never)"}`,
+    ].join("\n");
+  }
+
+  renderInspectReport(): string {
+    return [
+      "pi-agent-memory inspect",
+      "Current in-memory runtime snapshot (report-only; no files are changed):",
+      JSON.stringify(
+        {
+          runtime: this.runtimeState ?? null,
+          recallEntriesLoaded: this.recallEntries.length,
+          recallDebugAvailable: Boolean(this.lastRecallDebug),
+        },
+        null,
+        2,
+      ),
     ].join("\n");
   }
 
@@ -53,11 +129,74 @@ export class MemoryEngine {
       `- shortlist: ${this.lastRecallDebug.shortlist.map((entry) => `${entry.fileName} (${entry.score})`).join(", ") || "(none)"}`,
       `- selected: ${this.lastRecallDebug.selected.join(", ") || "(none)"}`,
       "- reminder:",
-      this.lastRecallDebug.reminder,
+      this.lastRecallDebug.reminder || "(empty)",
+    ].join("\n");
+  }
+
+  renderProjectIdReport(): string {
+    if (!this.runtimeState) return "pi-agent-memory project-id: no runtime state recorded yet.";
+    return [
+      "pi-agent-memory project-id",
+      `- cwd: ${this.runtimeState.cwd}`,
+      `- fingerprint: ${this.runtimeState.projectFingerprint}`,
+      `- projectId: ${this.runtimeState.projectId}`,
+      `- projectMemoryTrusted: ${this.runtimeState.projectTrusted}`,
+    ].join("\n");
+  }
+
+  renderModelsReport(): string {
+    if (!this.runtimeState) return "pi-agent-memory models: no runtime state recorded yet.";
+    return [
+      "pi-agent-memory models",
+      ...Object.entries(this.runtimeState.modelChains).map(([action, chain]) => `- ${action}: ${chain.length > 0 ? chain.join(" -> ") : "(session model fallback only)"}`),
+    ].join("\n");
+  }
+
+  renderConfigReport(): string {
+    if (!this.runtimeState) return "pi-agent-memory config: no runtime state recorded yet.";
+    return [
+      "pi-agent-memory config",
+      `- sources: ${this.runtimeState.configSources.join(", ") || "(defaults only)"}`,
+      `- recall.maxCandidates: ${this.runtimeState.recall.maxCandidates}`,
+      `- recall.maxInjected: ${this.runtimeState.recall.maxInjected}`,
+      `- dream.minHoursBetweenRuns: ${this.runtimeState.dream.minHoursBetweenRuns}`,
+      `- dream.minMutations: ${this.runtimeState.dream.minMutations}`,
+      `- dream.minSessions: ${this.runtimeState.dream.minSessions}`,
+      `- sharedPortable: ${this.runtimeState.sharedPortable}`,
     ].join("\n");
   }
 
   getNow(): number {
     return this.now();
   }
+
+  private renderSearchReport(): string {
+    const loaded = this.recallEntries.length;
+    return [
+      "pi-agent-memory search",
+      "Search is not implemented as a mutating or interactive action yet.",
+      `Loaded recall entries available to automatic recall: ${loaded}`,
+      "No search was executed and no files were changed.",
+    ].join("\n");
+  }
+
+  private renderReportOnlyAction(action: string): string {
+    return [
+      `pi-agent-memory ${action}`,
+      `Manual ${action} is not wired to mutate stores yet.`,
+      "This command is currently report-only; no files were changed.",
+      `Runtime loaded recall entries: ${this.recallEntries.length}`,
+    ].join("\n");
+  }
+}
+
+function sumCounts(counts: Partial<Record<MemoryStoreKey, number>>): number {
+  return Object.values(counts).reduce((total, value) => total + (value ?? 0), 0);
+}
+
+function formatStoreLines(state: MemoryRuntimeState): string[] {
+  const lines = (Object.entries(state.activeStorePaths) as Array<[MemoryStoreKey, string | undefined]>)
+    .filter((entry): entry is [MemoryStoreKey, string] => Boolean(entry[1]))
+    .map(([key, path]) => `  - ${key}: ${path} (${state.loadedRecallEntryCounts[key] ?? 0} entries)`);
+  return lines.length > 0 ? lines : ["  - (none)"];
 }
