@@ -247,6 +247,47 @@ const staleSupersededIndex = await backend.readText(join(storeDir, "MEMORY.md"))
 assert.equal(staleSupersededIndex?.includes("replacement-topic.md"), true);
 assert.equal(staleSupersededIndex?.includes("missing-topic.md"), false);
 
+await backend.writeText(join(storeDir, "retitled-source.md"), `---\nname: retitled-source\ndescription: Original hook\nmetadata: {}\n---\nOriginal source body.\n`);
+await backend.writeText(join(storeDir, "MEMORY.md"), "- [Original title](retitled-source.md) — Original hook\n");
+const retitleBatchResult = await applyPersistenceDecisions({
+  backend,
+  storeDir,
+  archiveStamp: "2026-06-09T12-02-40Z",
+  candidates: [
+    {
+      fileName: "retitled-source.md",
+      title: "Updated title",
+      description: "Updated hook",
+      body: "Updated source body.",
+      metadata: {
+        type: "reference",
+        scope: "personal",
+        portability: "shared",
+      },
+      confidence: 0.95,
+    },
+    {
+      fileName: "new-original-title.md",
+      title: "Original title",
+      description: "New memory using the old title",
+      body: "The old title now belongs to this new memory.",
+      metadata: {
+        type: "reference",
+        scope: "personal",
+        portability: "shared",
+      },
+      confidence: 0.95,
+    },
+  ],
+});
+assert.equal(retitleBatchResult.updated, 1);
+assert.equal(retitleBatchResult.created, 1);
+assert.notEqual(await backend.readText(join(storeDir, "retitled-source.md")), null);
+assert.equal(await backend.readText(join(storeDir, "new-original-title.md")) !== null, true);
+const retitledBatchIndex = await backend.readText(join(storeDir, "MEMORY.md"));
+assert.equal(retitledBatchIndex?.includes("[Updated title](retitled-source.md)"), true);
+assert.equal(retitledBatchIndex?.includes("[Original title](new-original-title.md)"), true);
+
 await backend.writeText(join(storeDir, "MEMORY.md"), [
   "not a memory index line",
   "- [Existing topic](existing-topic.md) — existing hook",

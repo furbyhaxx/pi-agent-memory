@@ -1,9 +1,25 @@
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-export function findRecentSessionFiles(sessionDir: string, maxFiles = 5): string[] {
+export interface TranscriptDiscoveryLimits {
+  maxDepth?: number;
+  maxEntries?: number;
+  maxCandidates?: number;
+}
+
+const DEFAULT_MAX_TRANSCRIPT_DEPTH = 8;
+const DEFAULT_MAX_TRANSCRIPT_ENTRIES = 5_000;
+
+export function findRecentSessionFiles(sessionDir: string, maxFiles = 5, limits: TranscriptDiscoveryLimits = {}): string[] {
+  if (maxFiles <= 0) return [];
   const found: Array<{ path: string; mtimeMs: number }> = [];
-  collectJsonlFiles(sessionDir, found);
+  collectJsonlFiles(sessionDir, found, {
+    depth: 0,
+    maxDepth: Math.max(0, limits.maxDepth ?? DEFAULT_MAX_TRANSCRIPT_DEPTH),
+    maxEntries: Math.max(0, limits.maxEntries ?? DEFAULT_MAX_TRANSCRIPT_ENTRIES),
+    maxCandidates: Math.max(0, limits.maxCandidates ?? Math.max(maxFiles * 20, maxFiles)),
+    entriesVisited: { count: 0 },
+  });
   return found
     .sort((a, b) => b.mtimeMs - a.mtimeMs)
     .slice(0, maxFiles)
@@ -89,24 +105,38 @@ function redactSecrets(text: string): string {
     .replace(/\b(api[_\s-]?key|token|secret|password|passwd|credential|client[_\s-]?secret|access[_\s-]?token|refresh[_\s-]?token)\b\s+["']?[A-Za-z0-9_./+=-]{10,}\b/gi, "$1 [REDACTED_SECRET]");
 }
 
-function collectJsonlFiles(dir: string, found: Array<{ path: string; mtimeMs: number }>): void {
+function collectJsonlFiles(dir: string, found: Array<{ path: string; mtimeMs: number }>, limits: {
+  depth: number;
+  maxDepth: number;
+  maxEntries: number;
+  maxCandidates: number;
+  entriesVisited: { count: number };
+}): void {
+  if (found.length >= limits.maxCandidates || limits.entriesVisited.count >= limits.maxEntries) return;
+
   let entries: string[];
   try {
-    entries = readdirSync(dir);
+    entries = readdirSync(dir).sort((a, b) => a.localeCompare(b));
   } catch {
     return;
   }
 
   for (const entry of entries) {
+    if (found.length >= limits.maxCandidates || limits.entriesVisited.count >= limits.maxEntries) return;
+    limits.entriesVisited.count++;
+
     const path = join(dir, entry);
     let stat;
     try {
-      stat = statSync(path);
+      stat = lstatSync(path);
     } catch {
       continue;
     }
+    if (stat.isSymbolicLink()) continue;
     if (stat.isDirectory()) {
-      collectJsonlFiles(path, found);
+      if (limits.depth < limits.maxDepth) {
+        collectJsonlFiles(path, found, { ...limits, depth: limits.depth + 1 });
+      }
       continue;
     }
     if (stat.isFile() && entry.endsWith(".jsonl")) {

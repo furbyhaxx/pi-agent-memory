@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -74,6 +74,24 @@ assert.equal(collisionFirst, "same-project");
 assert.equal(collisionSecond, "same-project-2");
 assert.equal(collisionThird, "same-project-3");
 assert.equal(collisionSecondAgain, "same-project-2");
+
+const corruptRegistryRoot = mkdtempSync(join(tmpdir(), "pi-agent-memory-identity-corrupt-"));
+const corruptRegistryPath = join(corruptRegistryRoot, "registry", "projects.json");
+mkdirSync(join(corruptRegistryRoot, "registry"), { recursive: true });
+writeFileSync(corruptRegistryPath, "{not valid json");
+const corruptRegistryWarnings: string[] = [];
+const recoveredProjectId = resolveStableProjectId({
+  registryPath: corruptRegistryPath,
+  fingerprint: "github.com/example/recovered-project",
+  suggestedId: "recovered-project",
+  warnings: corruptRegistryWarnings,
+});
+assert.equal(recoveredProjectId, "recovered-project");
+assert.equal(corruptRegistryWarnings.some((warning) => warning.includes("malformed") && warning.includes("recovered with a new registry")), true);
+assert.deepEqual(JSON.parse(readFileSync(corruptRegistryPath, "utf8")), {
+  "github.com/example/recovered-project": "recovered-project",
+});
+
 assert.equal(
   resolveStableProjectId({
     registryPath: join(mkdtempSync(join(tmpdir(), "pi-agent-memory-empty-slug-")), "registry", "projects.json"),

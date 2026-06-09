@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { basename, join } from "node:path";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { findRecentSessionFiles, readSanitizedSessionTranscriptPreview, sanitizeSessionTranscriptPreview } from "../src/transcripts.ts";
 
@@ -51,6 +51,23 @@ try {
   const sanitizedFilePreview = readSanitizedSessionTranscriptPreview(transcriptWithSecrets);
   assert.equal(sanitizedFilePreview.includes("abcdefghijklmnop"), false);
   assert.equal(sanitizedFilePreview.includes("actual user text"), true);
+
+  const cycleDir = join(root, "cycle");
+  const cycleNestedDir = join(cycleDir, "nested");
+  mkdirSync(cycleNestedDir, { recursive: true });
+  writeFileSync(join(cycleNestedDir, "cycle-session.jsonl"), "cycle\n");
+  symlinkSync(cycleDir, join(cycleNestedDir, "loop"), "dir");
+  assert.deepEqual(findRecentSessionFiles(cycleDir).map((file) => basename(file)), ["cycle-session.jsonl"]);
+
+  const boundedDir = join(root, "bounded");
+  const boundedDeepDir = join(boundedDir, "a", "b");
+  mkdirSync(boundedDeepDir, { recursive: true });
+  writeFileSync(join(boundedDir, "root.jsonl"), "root\n");
+  writeFileSync(join(boundedDir, "second.jsonl"), "second\n");
+  writeFileSync(join(boundedDeepDir, "too-deep.jsonl"), "deep\n");
+  assert.deepEqual(findRecentSessionFiles(boundedDir, 5, { maxDepth: 1 }).map((file) => basename(file)).sort(), ["root.jsonl", "second.jsonl"]);
+  assert.equal(findRecentSessionFiles(boundedDir, 5, { maxCandidates: 1 }).length, 1);
+  assert.equal(findRecentSessionFiles(boundedDir, 5, { maxEntries: 1 }).length <= 1, true);
 
   const unreadableDir = join(root, "unreadable");
   mkdirSync(unreadableDir);

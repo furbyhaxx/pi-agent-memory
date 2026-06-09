@@ -119,12 +119,14 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
       const hostId = resolveHostId({ configuredHostId: configResult.config.memory.hostId, hostname: hostname() });
       const normalizedRemote = resolveGitOrigin(cwd);
       const projectFingerprint = resolveProjectFingerprint({ normalizedRemote, cwd });
+      const projectRegistryWarnings: string[] = [];
       const projectId = configResult.config.memory.projectId
         ? resolveConfiguredProjectId(configResult.config.memory.projectId)
         : resolveStableProjectId({
           registryPath: join(agentDir, "pi-agent-memory", "registry", "projects.json"),
           fingerprint: projectFingerprint,
           suggestedId: suggestProjectId(projectFingerprint, cwd),
+          warnings: projectRegistryWarnings,
         });
       const stores = resolveStorePaths({
         agentDir,
@@ -149,7 +151,7 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
         projectTrusted,
         sharedPortable: stores.sharedPortable,
         configSources: configResult.sources,
-        configWarnings: configResult.warnings,
+        configWarnings: [...configResult.warnings, ...projectRegistryWarnings],
         activeStorePaths: toActiveStorePaths(stores),
         indexedRecallEntryCounts: loadedIndex.counts,
         recallWarnings,

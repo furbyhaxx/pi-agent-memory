@@ -28,8 +28,9 @@ export function resolveStableProjectId(args: {
   registryPath: string;
   fingerprint: string;
   suggestedId: string;
+  warnings?: string[];
 }): string {
-  const registry = loadRegistry(args.registryPath);
+  const registry = loadRegistry(args.registryPath, args.warnings);
   const existing = registry[args.fingerprint];
   if (existing) return existing;
   const projectId = resolveUniqueProjectId(registry, slugify(args.suggestedId, "project"));
@@ -39,9 +40,30 @@ export function resolveStableProjectId(args: {
   return projectId;
 }
 
-function loadRegistry(path: string): Record<string, string> {
+function loadRegistry(path: string, warnings?: string[]): Record<string, string> {
   if (!existsSync(path)) return {};
-  return JSON.parse(readFileSync(path, "utf8")) as Record<string, string>;
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    warnings?.push(`project registry ${path} is malformed; recovered with a new registry: ${error instanceof Error ? error.message : String(error)}`);
+    return {};
+  }
+
+  if (!isRecord(parsed)) {
+    warnings?.push(`project registry ${path} is malformed; recovered with a new registry: expected object`);
+    return {};
+  }
+
+  const registry: Record<string, string> = {};
+  let dropped = 0;
+  for (const [fingerprint, projectId] of Object.entries(parsed)) {
+    if (typeof projectId === "string" && projectId.trim()) registry[fingerprint] = projectId;
+    else dropped++;
+  }
+  if (dropped > 0) warnings?.push(`project registry ${path} had ${dropped} invalid entr${dropped === 1 ? "y" : "ies"}; ignored invalid entries`);
+  return registry;
 }
 
 function resolveUniqueProjectId(registry: Record<string, string>, suggestedId: string): string {
@@ -51,6 +73,10 @@ function resolveUniqueProjectId(registry: Record<string, string>, suggestedId: s
   let suffix = 2;
   while (usedIds.has(`${suggestedId}-${suffix}`)) suffix += 1;
   return `${suggestedId}-${suffix}`;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function slugify(value: string, fallback: string): string {

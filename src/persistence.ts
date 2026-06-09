@@ -384,8 +384,10 @@ export async function applyPersistenceDecisions(args: {
       });
       if (!archived.ok) warnings.push(`${superseded.fileName}: superseded memory file is missing; removed stale MEMORY.md entry`);
       byFile.delete(superseded.fileName);
+      deleteTitleMappingForFile(byTitle, superseded.title, superseded.fileName);
     }
 
+    const previousSameFileTitle = byFile.get(candidate.fileName)?.title;
     await args.backend.writeText(memoryPath, renderMemoryFile(record));
 
     const indexEntry = {
@@ -393,6 +395,9 @@ export async function applyPersistenceDecisions(args: {
       fileName: candidate.fileName,
       hook: candidate.description,
     };
+    if (previousSameFileTitle && previousSameFileTitle !== candidate.title) {
+      deleteTitleMappingForFile(byTitle, previousSameFileTitle, candidate.fileName);
+    }
     byFile.set(candidate.fileName, indexEntry);
     byTitle.set(candidate.title, indexEntry);
 
@@ -594,6 +599,10 @@ function storeMetadataContext(args: {
     projectId: args.projectId,
     sharedPortable: args.stores.sharedPortable,
   };
+}
+
+function deleteTitleMappingForFile<T extends { fileName: string }>(byTitle: Map<string, T>, title: string, fileName: string): void {
+  if (byTitle.get(title)?.fileName === fileName) byTitle.delete(title);
 }
 
 async function archiveSupersededMemory(args: {
