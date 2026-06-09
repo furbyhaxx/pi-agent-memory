@@ -121,7 +121,7 @@ const modelDream = await runDreamMaintenance({
     return {
       text: JSON.stringify({
         creates: [{ fileName: "new.md", title: "New memory", description: "New memory", body: "New body.", metadata: { scope: "personal", type: "instruction" } }],
-        archives: ["old.md"],
+        archives: [{ storeKey: "personalShared", fileName: "old.md" }],
       }),
       usedModelRef: "test/model",
       usedSessionFallback: false,
@@ -138,6 +138,45 @@ assert.equal(modelDreamCreated.body.includes("New body."), true);
 assert.equal(modelDreamCreated.metadata.type, "user");
 assert.equal((await backend.readText(join(modelStore, "MEMORY.md")))?.includes("new.md"), true);
 
+const archiveOnlyRoot = join(root, "archive-only");
+const archiveOnlyStores: ResolvedStorePaths = {
+  personalShared: join(archiveOnlyRoot, "shared"),
+  personalLocal: join(archiveOnlyRoot, "local"),
+  sharedPortable: false,
+};
+await backend.writeText(join(archiveOnlyStores.personalShared, "same.md"), `---\nname: same\ndescription: Shared memory\nmetadata: {}\n---\nShared body.\n`);
+await backend.writeText(join(archiveOnlyStores.personalLocal, "same.md"), `---\nname: same\ndescription: Local memory\nmetadata: {}\n---\nLocal body.\n`);
+const archiveOnlyDream = await runDreamMaintenance({
+  backend,
+  stores: archiveOnlyStores,
+  hostId: "host-a",
+  now: () => Date.parse("2026-06-09T13:15:00.000Z"),
+  dreamPlanner: async () => JSON.stringify({ creates: [], archives: ["personalShared/same.md"] }),
+});
+assert.equal(archiveOnlyDream.source, "llm");
+assert.equal(await backend.readText(join(archiveOnlyStores.personalShared, "same.md")), null);
+assert.equal(await backend.readText(join(archiveOnlyStores.personalLocal, "same.md")) !== null, true);
+assert.equal(archiveOnlyDream.results.find((result) => result.storeKey === "personalShared")?.archivedFiles.includes("same.md"), true);
+assert.equal(archiveOnlyDream.results.find((result) => result.storeKey === "personalLocal")?.archivedFiles.includes("same.md"), false);
+
+const unqualifiedArchiveStores: ResolvedStorePaths = {
+  personalShared: join(root, "unqualified-archive", "shared"),
+  personalLocal: join(root, "unqualified-archive", "local"),
+  sharedPortable: false,
+};
+await backend.writeText(join(unqualifiedArchiveStores.personalShared, "same.md"), `---\nname: same\ndescription: Shared memory\nmetadata: {}\n---\nShared body.\n`);
+await backend.writeText(join(unqualifiedArchiveStores.personalLocal, "same.md"), `---\nname: same\ndescription: Local memory\nmetadata: {}\n---\nLocal body.\n`);
+const unqualifiedArchiveDream = await runDreamMaintenance({
+  backend,
+  stores: unqualifiedArchiveStores,
+  hostId: "host-a",
+  now: () => Date.parse("2026-06-09T13:20:00.000Z"),
+  dreamPlanner: async () => JSON.stringify({ creates: [], archives: ["same.md"] }),
+});
+assert.equal(await backend.readText(join(unqualifiedArchiveStores.personalShared, "same.md")) !== null, true);
+assert.equal(await backend.readText(join(unqualifiedArchiveStores.personalLocal, "same.md")) !== null, true);
+assert.equal(unqualifiedArchiveDream.warnings.some((warning) => warning.includes("malformed archive entries ignored")), true);
+
 const unsafePlanStore = join(root, "unsafe-plan", "personal");
 const unsafePlanStores: ResolvedStorePaths = {
   personalShared: unsafePlanStore,
@@ -152,7 +191,7 @@ const unsafePlanDream = await runDreamMaintenance({
   now: () => Date.parse("2026-06-09T13:30:00.000Z"),
   dreamPlanner: async () => JSON.stringify({
     creates: [{ fileName: "../replacement.md", title: "Replacement", description: "Replacement", body: "Replacement body.", metadata: { scope: "personal" } }],
-    archives: ["old.md"],
+    archives: [{ storeKey: "personalShared", fileName: "old.md" }],
   }),
 });
 assert.equal(unsafePlanDream.source, "llm");
@@ -176,7 +215,7 @@ const mixedMalformedPlanDream = await runDreamMaintenance({
       { fileName: "new.md", title: "New memory", description: "New memory", body: "New body.", metadata: { scope: "personal" } },
       { fileName: "missing-body.md", title: "Missing body", description: "Missing body", metadata: { scope: "personal" } },
     ],
-    archives: ["old.md"],
+    archives: [{ storeKey: "personalShared", fileName: "old.md" }],
   }),
 });
 assert.equal(mixedMalformedPlanDream.source, "llm");
@@ -198,7 +237,7 @@ const verifiedArchiveDream = await runDreamMaintenance({
   stores: verifiedArchiveStores,
   hostId: "host-a",
   now: () => Date.parse("2026-06-09T13:40:00.000Z"),
-  dreamPlanner: async () => JSON.stringify({ creates: [{ fileName: "replacement.md", title: "Replacement", description: "Replacement", body: "Replacement body.", metadata: { scope: "personal" } }], archives: ["keep.md"] }),
+  dreamPlanner: async () => JSON.stringify({ creates: [{ fileName: "replacement.md", title: "Replacement", description: "Replacement", body: "Replacement body.", metadata: { scope: "personal" } }], archives: [{ storeKey: "personalShared", fileName: "keep.md" }] }),
   stalenessVerifier: async (prompt) => {
     stalenessPrompts.push(prompt);
     return JSON.stringify({ archive: false, reason: "still useful" });

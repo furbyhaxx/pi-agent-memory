@@ -90,10 +90,8 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
   pi.on("project_trust", async (event, ctx) => {
     const agentDir = getAgentDir();
     const cwd = normalizeCwd(event.cwd);
-    const remembered = resolveProjectTrustDecision(agentDir, cwd);
-    if (remembered !== null) {
-      return { trusted: remembered ? "yes" as const : "no" as const, remember: true };
-    }
+    const currentRunDecision = resolveProjectTrustHandlerDecision({ agentDir, cwd });
+    if (currentRunDecision) return currentRunDecision;
 
     if (!ctx.hasUI) return { trusted: "undecided" as const };
     const ok = await ctx.ui.confirm(
@@ -258,8 +256,18 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
   });
 }
 
-function resolveProjectTrustDecision(agentDir: string, cwd: string): boolean | null {
-  return new ProjectTrustStore(agentDir).get(cwd);
+export function resolveProjectTrustHandlerDecision(args: {
+  agentDir: string;
+  cwd: string;
+  argv?: readonly string[];
+  trustStore?: Pick<ProjectTrustStore, "get">;
+}): { trusted: "yes" | "no"; remember: boolean } | null {
+  const cliOverride = resolveProjectTrustOverride(args.argv ?? process.argv.slice(2));
+  if (cliOverride !== undefined) return { trusted: cliOverride ? "yes" : "no", remember: false };
+
+  const remembered = (args.trustStore ?? new ProjectTrustStore(args.agentDir)).get(args.cwd);
+  if (remembered !== null) return { trusted: remembered ? "yes" : "no", remember: true };
+  return null;
 }
 
 export function resolveEffectiveProjectTrust(args: {

@@ -26,10 +26,16 @@ export function shouldRunDream(args: {
   );
 }
 
+export interface DreamArchiveTarget {
+  storeKey: MemoryStoreKey;
+  fileName: string;
+}
+
 export interface DreamPlan {
   creates: Array<{ fileName: string; title: string; description: string; body: string; metadata: Record<string, string> }>;
-  archives: string[];
+  archives: DreamArchiveTarget[];
   malformedCreateCount?: number;
+  malformedArchiveCount?: number;
 }
 
 export interface DreamPlannerResult {
@@ -63,8 +69,8 @@ export interface DreamMaintenanceResult {
 
 const DREAM_SYSTEM_PROMPT = [
   "You maintain pi-agent-memory stores.",
-  "Return strict JSON only: {\"creates\":[{\"fileName\":string,\"title\":string,\"description\":string,\"body\":string,\"metadata\":object}],\"archives\":[string]}",
-  "Create only durable consolidated memories. Archive only exact memory file names that are obsolete after consolidation.",
+  "Return strict JSON only: {\"creates\":[{\"fileName\":string,\"title\":string,\"description\":string,\"body\":string,\"metadata\":object}],\"archives\":[{\"storeKey\":string,\"fileName\":string}]}",
+  "Create only durable consolidated memories. Archive only exact store-qualified memory targets that are obsolete after consolidation.",
 ].join("\n");
 
 const STALENESS_VERIFICATION_SYSTEM_PROMPT = [
@@ -77,6 +83,7 @@ export function buildDreamPrompt(args: { storeSummaries: string[]; transcriptPre
   return [
     "You are consolidating pi-agent-memory stores.",
     "Review the stores, merge duplicates, keep only durable facts, and return a JSON DreamPlan.",
+    "Archive targets must be store-qualified objects: {\"storeKey\":\"personalShared|personalLocal|projectShared|projectLocal\",\"fileName\":\"name.md\"}.",
     "Store summaries:",
     ...args.storeSummaries,
     "Transcript previews:",
@@ -278,6 +285,10 @@ async function applyDreamPlan(args: {
   if (createFailures > 0) {
     firstResult(resultByStore)?.warnings.push(`malformed create entries ignored: ${createFailures}`);
   }
+  const malformedArchiveCount = args.plan.malformedArchiveCount ?? 0;
+  if (malformedArchiveCount > 0) {
+    firstResult(resultByStore)?.warnings.push(`malformed archive entries ignored: ${malformedArchiveCount}`);
+  }
   for (const create of args.plan.creates) {
     if (!isSafeMemoryFileName(create.fileName)) {
       firstResult(resultByStore)?.warnings.push(`${create.fileName}: invalid create target`);
@@ -303,47 +314,50 @@ async function applyDreamPlan(args: {
     }
   }
 
-  const archivesAllowed = args.plan.archives.length === 0 || (args.plan.creates.length > 0 && createFailures === 0);
+  const archivesAllowed = createFailures === 0;
   if (archivesAllowed) {
-    for (const fileName of args.plan.archives) {
-      if (!isSafeMemoryFileName(fileName)) {
-        for (const result of resultByStore.values()) result.warnings.push(`${fileName}: invalid archive target`);
+    for (const archive of args.plan.archives) {
+      const label = `${archive.storeKey}/${archive.fileName}`;
+      if (!isSafeMemoryFileName(archive.fileName)) {
+        resultByStore.get(archive.storeKey)?.warnings.push(`${label}: invalid archive target`);
         continue;
       }
-      let archived = false;
-      for (const store of listActiveStores(args.stores)) {
-        let memoryText: string | null;
-        try {
-          memoryText = await args.backend.readText(join(store.path, fileName));
-        } catch (error) {
-          resultByStore.get(store.key)?.warnings.push(`${fileName}: failed to read planned archive target: ${error instanceof Error ? error.message : String(error)}`);
-          continue;
-        }
-        if (memoryText === null) continue;
-        try {
-          if (args.stalenessVerifier) {
-            const verification = await verifyArchiveWithFallback({
-              verifier: args.stalenessVerifier,
-              prompt: buildStalenessPrompt({ storeKey: store.key, fileName, reason: "dream plan requested archive", memoryText }),
-              warnings: resultByStore.get(store.key)?.warnings,
-              fileName,
-            });
-            if (!verification.archive) {
-              resultByStore.get(store.key)?.warnings.push(`${fileName}: planned archive rejected by stalenessVerification${verification.reason ? `: ${verification.reason}` : ""}`);
-              archived = true;
-              continue;
-            }
-          }
-          await args.backend.archiveFile({ storeDir: store.path, fileName, archiveStamp: args.archiveStamp });
-          resultByStore.get(store.key)?.archivedFiles.push(fileName);
-          archived = true;
-        } catch (error) {
-          resultByStore.get(store.key)?.warnings.push(`${fileName}: failed to archive planned memory: ${error instanceof Error ? error.message : String(error)}`);
-        }
+      const store = listActiveStores(args.stores).find((activeStore) => activeStore.key === archive.storeKey);
+      if (!store) {
+        firstResult(resultByStore)?.warnings.push(`${label}: archive target store is not active`);
+        continue;
       }
-      if (!archived) firstResult(resultByStore)?.warnings.push(`${fileName}: archive target not found in active stores`);
+      let memoryText: string | null;
+      try {
+        memoryText = await args.backend.readText(join(store.path, archive.fileName));
+      } catch (error) {
+        resultByStore.get(store.key)?.warnings.push(`${label}: failed to read planned archive target: ${error instanceof Error ? error.message : String(error)}`);
+        continue;
+      }
+      if (memoryText === null) {
+        resultByStore.get(store.key)?.warnings.push(`${label}: archive target not found in active store`);
+        continue;
+      }
+      try {
+        if (args.stalenessVerifier) {
+          const verification = await verifyArchiveWithFallback({
+            verifier: args.stalenessVerifier,
+            prompt: buildStalenessPrompt({ storeKey: store.key, fileName: archive.fileName, reason: "dream plan requested archive", memoryText }),
+            warnings: resultByStore.get(store.key)?.warnings,
+            fileName: archive.fileName,
+          });
+          if (!verification.archive) {
+            resultByStore.get(store.key)?.warnings.push(`${label}: planned archive rejected by stalenessVerification${verification.reason ? `: ${verification.reason}` : ""}`);
+            continue;
+          }
+        }
+        await args.backend.archiveFile({ storeDir: store.path, fileName: archive.fileName, archiveStamp: args.archiveStamp });
+        resultByStore.get(store.key)?.archivedFiles.push(archive.fileName);
+      } catch (error) {
+        resultByStore.get(store.key)?.warnings.push(`${label}: failed to archive planned memory: ${error instanceof Error ? error.message : String(error)}`);
+      }
     }
-  } else {
+  } else if (args.plan.archives.length > 0) {
     firstResult(resultByStore)?.warnings.push("planned archives skipped because creates were not safely established");
   }
 
@@ -452,8 +466,15 @@ function parseDreamPlan(raw: string): DreamPlan {
     if (create) creates.push(create);
     else malformedCreateCount++;
   }
-  const archives = Array.isArray(parsed.archives) ? parsed.archives.filter((value): value is string => typeof value === "string") : [];
-  return { creates: creates.slice(0, 20), archives: archives.slice(0, 50), malformedCreateCount };
+  const rawArchives = Array.isArray(parsed.archives) ? parsed.archives : [];
+  const archives: DreamArchiveTarget[] = [];
+  let malformedArchiveCount = 0;
+  for (const rawArchive of rawArchives) {
+    const archive = normalizeArchiveTarget(rawArchive);
+    if (archive) archives.push(archive);
+    else malformedArchiveCount++;
+  }
+  return { creates: creates.slice(0, 20), archives: archives.slice(0, 50), malformedCreateCount, malformedArchiveCount };
 }
 
 function normalizeCreate(value: unknown): DreamPlan["creates"][number] | null {
@@ -476,6 +497,28 @@ function normalizeCreate(value: unknown): DreamPlan["creates"][number] | null {
     body,
     metadata,
   };
+}
+
+function normalizeArchiveTarget(value: unknown): DreamArchiveTarget | null {
+  if (typeof value === "string") return parseArchiveMemoryKey(value);
+  if (!isRecord(value)) return null;
+  const memoryKey = parseArchiveMemoryKey(stringValue(value.memoryKey).trim());
+  if (memoryKey) return memoryKey;
+  const storeKey = stringValue(value.storeKey).trim();
+  const fileName = stringValue(value.fileName).trim();
+  if (!isMemoryStoreKey(storeKey) || !fileName) return null;
+  return { storeKey, fileName };
+}
+
+function parseArchiveMemoryKey(value: string): DreamArchiveTarget | null {
+  const trimmed = value.trim();
+  const match = trimmed.match(/^(personalShared|personalLocal|projectShared|projectLocal)[/:](.+)$/);
+  if (!match) return null;
+  return { storeKey: match[1] as MemoryStoreKey, fileName: match[2].trim() };
+}
+
+function isMemoryStoreKey(value: string): value is MemoryStoreKey {
+  return value === "personalShared" || value === "personalLocal" || value === "projectShared" || value === "projectLocal";
 }
 
 function normalizeMetadataType(type: string | undefined): "user" | "feedback" | "project" | "reference" {

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { resolveEffectiveProjectTrust } from "../src/index.ts";
+import { resolveEffectiveProjectTrust, resolveProjectTrustHandlerDecision } from "../src/index.ts";
 
 const trustedStore = { get: () => true };
 const untrustedStore = { get: () => false };
@@ -79,6 +79,39 @@ assert.equal(
   }),
   false,
   "projects with trust inputs and no remembered yes are untrusted until approved",
+);
+
+assert.deepEqual(
+  resolveProjectTrustHandlerDecision({
+    agentDir: "/tmp/agent",
+    cwd: "/tmp/project",
+    argv: ["--no-approve"],
+    trustStore: trustedStore,
+  }),
+  { trusted: "no", remember: false },
+  "project_trust honors --no-approve before remembered yes without persisting",
+);
+
+assert.deepEqual(
+  resolveProjectTrustHandlerDecision({
+    agentDir: "/tmp/agent",
+    cwd: "/tmp/project",
+    argv: ["--approve"],
+    trustStore: untrustedStore,
+  }),
+  { trusted: "yes", remember: false },
+  "project_trust honors --approve before remembered no without persisting",
+);
+
+assert.deepEqual(
+  resolveProjectTrustHandlerDecision({
+    agentDir: "/tmp/agent",
+    cwd: "/tmp/project",
+    argv: [],
+    trustStore: trustedStore,
+  }),
+  { trusted: "yes", remember: true },
+  "project_trust uses remembered decisions only when no CLI override is present",
 );
 
 console.log("trust tests passed");

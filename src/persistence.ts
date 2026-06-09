@@ -78,8 +78,21 @@ const SAVE_EXTRACTION_SYSTEM_PROMPT = [
   "Use metadata.scope as \"personal\" or \"project\" and metadata.type as user, feedback, project, or reference."
 ].join("\n");
 
-export function shouldUseHostLocalStore(body: string): boolean {
-  return /(localhost|127\.0\.0\.1|\/Users\/|[A-Z]:\\)/i.test(body);
+const HOST_LOCAL_PATTERNS = [
+  /\b(?:localhost|127\.0\.0\.1|0\.0\.0\.0|::1)\b/i,
+  /\/Users\//i,
+  /\b[A-Z]:\\/i,
+  /(?:^|[\s"'`(=])(?:~\/|\/(?:home|root|etc|var|tmp|opt|srv|usr\/local|mnt|media|run|dev|proc|sys)(?:\/|\b))/i,
+  /\b(?:ssh|scp|sftp):\/\/(?:[^@\s]+@)?[a-z0-9._-]+/i,
+  /\bssh\s+(?:[^\s]+\s+)*(?:[^@\s]+@)?[a-z0-9._-]+(?::|\b)/i,
+  /\b[a-z0-9._-]+@[a-z0-9._-]+:(?:\/|~\/|[a-z0-9._-])/i,
+  /\b(?:unix|socket):\/\/?\/|(?:^|[\s"'`(=])\/(?:var\/run|run|tmp)\/[^\s]+\.sock\b|\b[a-z0-9._-]+\.sock\b/i,
+  /\b(?:hostname|host|machine|workstation|laptop|server|node)\s*(?:is|=|:|named|called)\s*[a-z0-9][a-z0-9.-]*\b/i,
+  /\b[a-z0-9][a-z0-9-]*\.(?:local|lan|home|internal)\b/i,
+];
+
+export function shouldUseHostLocalStore(text: string): boolean {
+  return HOST_LOCAL_PATTERNS.some((pattern) => pattern.test(text));
 }
 
 export function exchangeTextFromMessages(messages: readonly unknown[]): string {
@@ -307,7 +320,7 @@ export async function applyPersistenceDecisions(args: {
 
   for (const originalCandidate of args.candidates) {
     let candidate = normalizeCandidateMetadata(originalCandidate);
-    if (candidate.confidence < 0.8 || looksSecret(candidate.body)) {
+    if (candidate.confidence < 0.8 || candidateLooksSecret(candidate)) {
       skipped++;
       continue;
     }
@@ -340,6 +353,10 @@ export async function applyPersistenceDecisions(args: {
             body: decision.body || candidate.body,
             metadata: { ...candidate.metadata, ...(decision.metadata ?? {}) },
           });
+          if (candidateLooksSecret(candidate)) {
+            skipped++;
+            continue;
+          }
         }
       } catch (error) {
         warnings.push(`mergeDecision failed; used replace fallback: ${error instanceof Error ? error.message : String(error)}`);
@@ -348,7 +365,7 @@ export async function applyPersistenceDecisions(args: {
 
     const metadata = { ...candidate.metadata };
     if (!Object.hasOwn(metadata, "portability")) {
-      metadata.portability = shouldUseHostLocalStore(candidate.body) ? "host-local" : "shared";
+      metadata.portability = shouldUseHostLocalCandidate(candidate) ? "host-local" : "shared";
     }
 
     const record: MemoryRecord = {
@@ -534,7 +551,7 @@ function routePersistenceCandidates(args: {
 
   for (const candidate of args.candidates) {
     const candidateScope = candidate.metadata.scope === "project" ? "project" : "personal";
-    const wantsLocal = candidate.metadata.portability === "host-local" || shouldUseHostLocalStore(candidate.body);
+    const wantsLocal = candidate.metadata.portability === "host-local" || shouldUseHostLocalCandidate(candidate);
     if (candidateScope === "project" && !args.stores.projectShared && !args.stores.projectLocal) {
       skipped++;
       warnings.push(`${candidate.title}: skipped project-scoped memory because project stores are unavailable`);
@@ -606,8 +623,9 @@ function normalizeCandidateMetadata(candidate: PersistenceCandidate): Persistenc
   const metadata = { ...candidate.metadata };
   metadata.type = normalizeMetadataType(metadata.type);
   metadata.scope = metadata.scope === "project" ? "project" : "personal";
-  metadata.portability = metadata.portability === "host-local" || shouldUseHostLocalStore(candidate.body) ? "host-local" : "shared";
-  return { ...candidate, metadata };
+  const normalized = { ...candidate, metadata };
+  metadata.portability = metadata.portability === "host-local" || shouldUseHostLocalCandidate(normalized) ? "host-local" : "shared";
+  return normalized;
 }
 
 function normalizeMetadataType(type: string | undefined): "user" | "feedback" | "project" | "reference" {
@@ -758,8 +776,10 @@ async function readOptionalText(backend: MemoryBackend, path: string): Promise<s
 function redactSecrets(text: string): string {
   return text
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, "[REDACTED_SECRET]")
-    .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, "[REDACTED_SECRET]")
-    .replace(/\b(api[_-]?key|token|secret|password)\b\s*[:=]\s*\S+/gi, "$1=[REDACTED_SECRET]");
+    .replace(/\bBearer\s+[A-Za-z0-9._~+\/=-]{10,}\b/gi, "Bearer [REDACTED_SECRET]")
+    .replace(/\b(?:sk|pk|ghp|github_pat|xox[baprs]|glpat|ya29|AIza)[A-Za-z0-9_-]{8,}\b/g, "[REDACTED_SECRET]")
+    .replace(/\b(api[_\s-]?key|token|secret|password|passwd|credential|client[_\s-]?secret|access[_\s-]?token|refresh[_\s-]?token)\b\s*(?:is|:|=|=>)\s*["']?[^\s"'`,;]{6,}/gi, "$1=[REDACTED_SECRET]")
+    .replace(/\b(api[_\s-]?key|token|secret|password|passwd|credential|client[_\s-]?secret|access[_\s-]?token|refresh[_\s-]?token)\b\s+["']?[A-Za-z0-9_./+=-]{10,}\b/gi, "$1 [REDACTED_SECRET]");
 }
 
 function userAuthoredTextFromMessages(messages: readonly unknown[]): string {
@@ -881,8 +901,33 @@ function assertSafeCandidateFileName(fileName: string): void {
   }
 }
 
-function looksSecret(body: string): boolean {
-  return /(api[_-]?key|token|secret|sk-[a-z0-9]+)/i.test(body);
+function shouldUseHostLocalCandidate(candidate: PersistenceCandidate): boolean {
+  return shouldUseHostLocalStore(candidateSafetyText(candidate));
+}
+
+function candidateLooksSecret(candidate: PersistenceCandidate): boolean {
+  return looksSecret(candidateSafetyText(candidate));
+}
+
+function candidateSafetyText(candidate: PersistenceCandidate): string {
+  return [
+    candidate.title,
+    candidate.description,
+    candidate.body,
+    ...Object.entries(candidate.metadata).flatMap(([key, value]) => [`${key}: ${value}`, value]),
+  ].join("\n");
+}
+
+const SECRET_PATTERNS = [
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/,
+  /\bBearer\s+[A-Za-z0-9._~+\/=-]{10,}\b/i,
+  /\b(?:sk|pk|ghp|github_pat|xox[baprs]|glpat|ya29|AIza)[A-Za-z0-9_-]{8,}\b/i,
+  /\b(?:api[_\s-]?key|token|secret|password|passwd|credential|client[_\s-]?secret|access[_\s-]?token|refresh[_\s-]?token)\b\s*(?:is|:|=|=>)\s*["']?[^\s"'`,;]{6,}/i,
+  /\b(?:api[_\s-]?key|token|secret|password|passwd|credential|client[_\s-]?secret|access[_\s-]?token|refresh[_\s-]?token)\b\s+["']?[A-Za-z0-9_./+=-]{10,}\b/i,
+];
+
+function looksSecret(text: string): boolean {
+  return SECRET_PATTERNS.some((pattern) => pattern.test(text));
 }
 
 function isMissingPathError(error: unknown): boolean {

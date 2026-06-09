@@ -17,6 +17,9 @@ import {
 } from "../src/persistence.ts";
 
 assert.equal(shouldUseHostLocalStore("Local API runs on http://localhost:4010 on this machine."), true);
+assert.equal(shouldUseHostLocalStore("Project checkout is /home/alice/work/pi-agent-memory on this host."), true);
+assert.equal(shouldUseHostLocalStore("Deploy over ssh devbox.local and use /var/run/app.sock."), true);
+assert.equal(shouldUseHostLocalStore("hostname: build-laptop"), true);
 assert.equal(shouldUseHostLocalStore("User prefers short commit messages."), false);
 
 const root = mkdtempSync(join(tmpdir(), "pi-agent-memory-persist-"));
@@ -98,17 +101,72 @@ const result = await applyPersistenceDecisions({
       },
       confidence: 0.95,
     },
+    {
+      fileName: "secret-title.md",
+      title: "Password is hunter2value",
+      description: "Secret in title should skip",
+      body: "Harmless body.",
+      metadata: {
+        type: "reference",
+        scope: "personal",
+        portability: "shared",
+      },
+      confidence: 0.95,
+    },
+    {
+      fileName: "secret-description.md",
+      title: "Secret description",
+      description: "api_key=abcdef1234567890",
+      body: "Harmless body.",
+      metadata: {
+        type: "reference",
+        scope: "personal",
+        portability: "shared",
+      },
+      confidence: 0.95,
+    },
+    {
+      fileName: "secret-metadata.md",
+      title: "Secret metadata",
+      description: "Metadata carries secret",
+      body: "Harmless body.",
+      metadata: {
+        type: "reference",
+        scope: "personal",
+        portability: "shared",
+        token: "abcdef1234567890",
+      },
+      confidence: 0.95,
+    },
+    {
+      fileName: "local-metadata.md",
+      title: "Local metadata",
+      description: "Metadata carries host path",
+      body: "Use the configured local helper.",
+      metadata: {
+        type: "reference",
+        scope: "personal",
+        path: "/home/alice/.config/helper",
+      },
+      confidence: 0.95,
+    },
   ],
 });
 
-assert.equal(result.created, 2);
-assert.equal(result.skipped, 2);
+assert.equal(result.created, 3);
+assert.equal(result.skipped, 5);
 const memoryBody = await backend.readText(join(storeDir, "prefer-short-commit-messages.md"));
 assert.equal(memoryBody?.includes("Keep commit messages short and concrete."), true);
 assert.equal(await backend.readText(join(storeDir, "low-confidence.md")), null);
 const localMemory = await backend.readText(join(storeDir, "local-api.md"));
 assert.equal(localMemory === null, false);
 assert.equal(parseMemoryFile(localMemory ?? "").metadata.portability, "host-local");
+const localMetadataMemory = await backend.readText(join(storeDir, "local-metadata.md"));
+assert.equal(localMetadataMemory === null, false);
+assert.equal(parseMemoryFile(localMetadataMemory ?? "").metadata.portability, "host-local");
+assert.equal(await backend.readText(join(storeDir, "secret-title.md")), null);
+assert.equal(await backend.readText(join(storeDir, "secret-description.md")), null);
+assert.equal(await backend.readText(join(storeDir, "secret-metadata.md")), null);
 const indexBody = await backend.readText(join(storeDir, "MEMORY.md"));
 assert.equal(indexBody?.includes("prefer-short-commit-messages.md"), true);
 
@@ -335,6 +393,7 @@ const sanitizedForModel = sanitizeExchangeTextForSaveExtractionModel([
 assert.equal(sanitizedForModel.includes("raw tool output"), false);
 assert.equal(sanitizedForModel.includes("super-secret-value"), false);
 assert.equal(sanitizedForModel.includes("assistant-secret"), false);
+assert.equal(sanitizeExchangeTextForSaveExtractionModel("user: password is hunter2value").includes("hunter2value"), false);
 assert.equal(sanitizedForModel.includes("escaped tool output"), false);
 assert.equal(sanitizedForModel.includes("real user messages remain visible"), true);
 assert.equal(sanitizedForModel.includes("[redacted tool output]"), true);
