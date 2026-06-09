@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { join, posix, win32 } from "node:path";
 import type { MemoryBackend } from "./backend.ts";
 import { parseMemoryIndex, renderMemoryFile, renderMemoryIndex, type MemoryRecord } from "./memory-files.ts";
 
@@ -29,6 +29,7 @@ export async function applyPersistenceDecisions(args: {
   const existingIndex = await args.backend.readText(indexPath);
   const entries = existingIndex ? parseMemoryIndex(existingIndex) : [];
   const byFile = new Map(entries.map((entry) => [entry.fileName, entry]));
+  const byTitle = new Map(entries.map((entry) => [entry.title, entry]));
 
   for (const candidate of args.candidates) {
     if (candidate.confidence < 0.8 || looksSecret(candidate.body)) {
@@ -36,24 +37,39 @@ export async function applyPersistenceDecisions(args: {
       continue;
     }
 
+    assertSafeCandidateFileName(candidate.fileName);
+
+    const metadata = { ...candidate.metadata };
+    if (!Object.hasOwn(metadata, "portability")) {
+      metadata.portability = shouldUseHostLocalStore(candidate.body) ? "host-local" : "shared";
+    }
+
     const record: MemoryRecord = {
       name: candidate.fileName.replace(/\.md$/, ""),
       description: candidate.description,
-      metadata: candidate.metadata,
+      metadata,
       body: candidate.body,
     };
+
+    const superseded = byTitle.get(candidate.title);
+    if (superseded && superseded.fileName !== candidate.fileName) {
+      await args.backend.archiveFile({ storeDir: args.storeDir, fileName: superseded.fileName, archiveStamp: args.archiveStamp });
+      byFile.delete(superseded.fileName);
+    }
 
     const memoryPath = join(args.storeDir, candidate.fileName);
     const existing = await args.backend.readText(memoryPath);
     await args.backend.writeText(memoryPath, renderMemoryFile(record));
 
-    byFile.set(candidate.fileName, {
+    const indexEntry = {
       title: candidate.title,
       fileName: candidate.fileName,
       hook: candidate.description,
-    });
+    };
+    byFile.set(candidate.fileName, indexEntry);
+    byTitle.set(candidate.title, indexEntry);
 
-    if (existing) updated++;
+    if (existing !== null) updated++;
     else created++;
   }
 
@@ -61,6 +77,12 @@ export async function applyPersistenceDecisions(args: {
   await args.backend.writeText(indexPath, renderedIndex);
 
   return { created, updated, skipped };
+}
+
+function assertSafeCandidateFileName(fileName: string): void {
+  if (fileName.length === 0 || fileName === "." || fileName === ".." || fileName.includes("\0") || posix.basename(fileName) !== fileName || win32.basename(fileName) !== fileName) {
+    throw new Error(`Invalid candidate fileName: ${fileName}`);
+  }
 }
 
 function looksSecret(body: string): boolean {
