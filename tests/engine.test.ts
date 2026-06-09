@@ -62,6 +62,18 @@ engine.noteRuntimeState({
     stalenessVerification: [],
   },
   lastDreamAt: undefined,
+  lastPersistence: {
+    source: "deterministic",
+    candidateCount: 2,
+    created: 1,
+    updated: 1,
+    skipped: 0,
+    warnings: [],
+    perStore: {
+      personalShared: { created: 1, updated: 0, skipped: 0 },
+      projectShared: { created: 0, updated: 1, skipped: 0 },
+    },
+  },
 });
 engine.updateLoadedRecallEntries([
   {
@@ -84,6 +96,8 @@ assert.equal(engine.renderStatusReport().includes("host-a"), true);
 assert.equal(engine.renderStatusReport().includes("indexedRecallEntries: 3"), true);
 assert.equal(engine.renderStatusReport().includes("selectedRecallBodies: 1"), true);
 assert.equal(engine.renderStatusReport().includes("indexed recall entries"), true);
+assert.equal(engine.renderStatusReport().includes("lastPersistence: deterministic, 1 created, 1 updated, 0 skipped"), true);
+assert.equal(engine.renderInspectReport().includes("lastPersistence"), true);
 assert.equal(engine.renderRecallDebugReport().includes("prefer-short-commit-messages.md"), true);
 assert.equal(engine.renderProjectIdReport().includes("github.com/furbyhaxx/pi-agent-memory"), true);
 assert.equal(engine.renderModelsReport().includes("recallSelection: anthropic/claude-sonnet-4"), true);

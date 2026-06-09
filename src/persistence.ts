@@ -1,6 +1,12 @@
+import { createHash } from "node:crypto";
 import { join, posix, win32 } from "node:path";
+import { completeSimple, type AssistantMessage, type Model } from "@earendil-works/pi-ai";
 import type { MemoryBackend } from "./backend.ts";
+import type { MemoryStoreKey } from "./engine.ts";
 import { parseMemoryIndex, renderMemoryFile, renderMemoryIndex, type MemoryRecord } from "./memory-files.ts";
+import { completeWithFallback } from "./model-router.ts";
+import { incrementStoreMutationCount, type StoreMetadataContext } from "./store-metadata.ts";
+import type { ResolvedStorePaths } from "./stores.ts";
 
 export interface PersistenceCandidate {
   fileName: string;
@@ -11,8 +17,193 @@ export interface PersistenceCandidate {
   confidence: number;
 }
 
+export type PersistenceExtractionSource = "deterministic" | "llm" | "deterministic-fallback";
+
+export interface PersistenceExtractionResult {
+  candidates: PersistenceCandidate[];
+  source: PersistenceExtractionSource;
+  warnings: string[];
+  usedModelRef?: string;
+  usedSessionFallback?: boolean;
+}
+
+export interface StorePersistenceSummary {
+  created: number;
+  updated: number;
+  skipped: number;
+}
+
+export interface PersistenceOutcome extends StorePersistenceSummary {
+  source: PersistenceExtractionSource;
+  candidateCount: number;
+  warnings: string[];
+  perStore: Partial<Record<MemoryStoreKey, StorePersistenceSummary>>;
+  usedModelRef?: string;
+  usedSessionFallback?: boolean;
+}
+
+export type SaveExtractionRunner = (prompt: string) => Promise<string>;
+
+interface PersistenceModelRegistry {
+  find(provider: string, modelId: string): Model<any> | undefined;
+  getApiKeyAndHeaders(model: Model<any>): Promise<{ ok: true; apiKey?: string; headers?: Record<string, string> } | { ok: false; error: string }>;
+}
+
+const SAVE_EXTRACTION_SYSTEM_PROMPT = [
+  "Extract durable memory candidates from the current Pi agent exchange.",
+  "Return strict JSON only: {\"candidates\":[{\"title\":string,\"description\":string,\"body\":string,\"metadata\":object,\"confidence\":number}]}",
+  "Only include stable preferences, explicit instructions, durable decisions, or external references.",
+  "Do not include secrets, credentials, one-off transient tasks, or low-confidence guesses.",
+  "Use metadata.scope as \"personal\" or \"project\" and metadata.type as preference, instruction, decision, or reference.",
+].join("\n");
+
 export function shouldUseHostLocalStore(body: string): boolean {
   return /(localhost|127\.0\.0\.1|\/Users\/|[A-Z]:\\)/i.test(body);
+}
+
+export function exchangeTextFromMessages(messages: readonly unknown[]): string {
+  return messages
+    .map((message) => messageText(message))
+    .filter((text) => text.trim().length > 0)
+    .join("\n\n");
+}
+
+export async function extractPersistenceCandidates(args: {
+  exchangeText?: string;
+  messages?: readonly unknown[];
+  llmExtractor?: SaveExtractionRunner;
+}): Promise<PersistenceExtractionResult> {
+  const exchangeText = (args.exchangeText ?? (args.messages ? exchangeTextFromMessages(args.messages) : "")).trim();
+  if (exchangeText.length === 0) {
+    return { candidates: [], source: "deterministic", warnings: [] };
+  }
+
+  if (args.llmExtractor) {
+    try {
+      const raw = await args.llmExtractor(buildSaveExtractionPrompt(exchangeText));
+      const candidates = parseLlmCandidates(raw);
+      return { candidates, source: "llm", warnings: [] };
+    } catch (error) {
+      return {
+        candidates: deterministicPersistenceCandidates(exchangeText),
+        source: "deterministic-fallback",
+        warnings: [`saveExtraction model extraction failed; used deterministic fallback: ${error instanceof Error ? error.message : String(error)}`],
+      };
+    }
+  }
+
+  return { candidates: deterministicPersistenceCandidates(exchangeText), source: "deterministic", warnings: [] };
+}
+
+export async function runSaveExtractionWithModelRouter(args: {
+  exchangeText: string;
+  configuredChain: string[];
+  sessionModelRef?: string;
+  modelRegistry: PersistenceModelRegistry;
+  signal?: AbortSignal;
+  now?: () => number;
+}): Promise<{ text: string; usedModelRef: string; usedSessionFallback: boolean }> {
+  const completed = await completeWithFallback<string>({
+    action: "saveExtraction",
+    configuredChain: args.configuredChain,
+    sessionModelRef: args.sessionModelRef,
+    runner: async (candidate) => {
+      const model = args.modelRegistry.find(candidate.provider, candidate.id);
+      if (!model) throw new Error(`Model not found: ${candidate.raw}`);
+      const auth = await args.modelRegistry.getApiKeyAndHeaders(model);
+      if (!auth.ok) throw new Error(auth.error);
+      const message = await completeSimple(
+        model,
+        {
+          systemPrompt: SAVE_EXTRACTION_SYSTEM_PROMPT,
+          messages: [
+            {
+              role: "user",
+              content: buildSaveExtractionPrompt(args.exchangeText),
+              timestamp: args.now?.() ?? Date.now(),
+            },
+          ],
+        },
+        {
+          apiKey: auth.apiKey,
+          headers: auth.headers,
+          signal: args.signal,
+          ...(candidate.thinkingLevel && candidate.thinkingLevel !== "off" ? { reasoning: candidate.thinkingLevel as never } : {}),
+        },
+      );
+      if (message.stopReason === "error" || message.stopReason === "aborted") {
+        throw new Error(message.errorMessage ?? `saveExtraction stopped: ${message.stopReason}`);
+      }
+      const text = assistantText(message).trim();
+      if (text.length === 0) throw new Error("saveExtraction returned no text");
+      return text;
+    },
+  });
+  return {
+    text: completed.value,
+    usedModelRef: completed.usedModelRef,
+    usedSessionFallback: completed.usedSessionFallback,
+  };
+}
+
+export async function persistExchangeMemories(args: {
+  backend: MemoryBackend;
+  stores: ResolvedStorePaths;
+  hostId: string;
+  projectId?: string;
+  archiveStamp: string;
+  exchangeText?: string;
+  messages?: readonly unknown[];
+  llmExtractor?: SaveExtractionRunner;
+}): Promise<PersistenceOutcome> {
+  const extraction = await extractPersistenceCandidates({
+    exchangeText: args.exchangeText,
+    messages: args.messages,
+    llmExtractor: args.llmExtractor,
+  });
+  const routed = routePersistenceCandidates({ candidates: extraction.candidates, stores: args.stores });
+  const perStore: Partial<Record<MemoryStoreKey, StorePersistenceSummary>> = {};
+  const warnings = [...extraction.warnings];
+  let created = 0;
+  let updated = 0;
+  let skipped = 0;
+
+  for (const [storeKey, route] of Object.entries(routed) as Array<[MemoryStoreKey, { storeDir: string; candidates: PersistenceCandidate[] }]>) {
+    if (route.candidates.length === 0) continue;
+    const result = await applyPersistenceDecisions({
+      backend: args.backend,
+      storeDir: route.storeDir,
+      archiveStamp: args.archiveStamp,
+      candidates: route.candidates,
+    });
+    perStore[storeKey] = result;
+    created += result.created;
+    updated += result.updated;
+    skipped += result.skipped;
+
+    const mutationCount = result.created + result.updated;
+    if (mutationCount > 0) {
+      const metadata = await incrementStoreMutationCount({
+        backend: args.backend,
+        storeDir: route.storeDir,
+        context: storeMetadataContext({ storeKey, hostId: args.hostId, projectId: args.projectId, stores: args.stores }),
+        amount: mutationCount,
+      });
+      warnings.push(...metadata.warnings.map((warning) => `${storeKey}/${warning}`));
+    }
+  }
+
+  return {
+    source: extraction.source,
+    candidateCount: extraction.candidates.length,
+    created,
+    updated,
+    skipped,
+    warnings,
+    perStore,
+    usedModelRef: extraction.usedModelRef,
+    usedSessionFallback: extraction.usedSessionFallback,
+  };
 }
 
 export async function applyPersistenceDecisions(args: {
@@ -73,10 +264,320 @@ export async function applyPersistenceDecisions(args: {
     else created++;
   }
 
-  const renderedIndex = renderMemoryIndex([...byFile.values()].sort((a, b) => a.fileName.localeCompare(b.fileName)));
-  await args.backend.writeText(indexPath, renderedIndex);
+  if (created + updated > 0 || existingIndex !== null) {
+    const renderedIndex = renderMemoryIndex([...byFile.values()].sort((a, b) => a.fileName.localeCompare(b.fileName)));
+    await args.backend.writeText(indexPath, renderedIndex);
+  }
 
   return { created, updated, skipped };
+}
+
+function deterministicPersistenceCandidates(exchangeText: string): PersistenceCandidate[] {
+  const candidates: PersistenceCandidate[] = [];
+  const seen = new Set<string>();
+  for (const line of splitSignalLines(exchangeText)) {
+    collectRememberSignals(line, candidates);
+    collectPreferenceSignals(line, candidates);
+    collectInstructionSignals(line, candidates);
+    collectDecisionSignals(line, candidates);
+    collectUrlSignals(line, candidates);
+  }
+
+  return candidates.filter((candidate) => {
+    const key = `${candidate.metadata.type}:${candidate.metadata.scope}:${candidate.body.toLowerCase().replace(/\s+/g, " ").trim()}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function collectRememberSignals(line: string, candidates: PersistenceCandidate[]): void {
+  for (const match of line.matchAll(/\bremember\s+that\s+([^\n.!?]+[.!?]?)/gi)) {
+    const fact = cleanStatement(match[1]);
+    if (!fact) continue;
+    pushCandidate(candidates, {
+      title: titleFromStatement(fact),
+      description: fact,
+      body: fact,
+      type: "instruction",
+      scope: inferScope(fact, "personal"),
+      confidence: 0.9,
+      signal: "remember-that",
+    });
+  }
+}
+
+function collectPreferenceSignals(line: string, candidates: PersistenceCandidate[]): void {
+  for (const match of line.matchAll(/\bI\s+prefer\s+([^\n.!?]+[.!?]?)/gi)) {
+    const preference = cleanStatement(`Prefer ${match[1]}`);
+    if (!preference) continue;
+    pushCandidate(candidates, {
+      title: `Preference: ${titleFromStatement(preference.replace(/^Prefer\s+/i, ""))}`,
+      description: preference,
+      body: preference,
+      type: "preference",
+      scope: inferScope(preference, "personal"),
+      confidence: 0.92,
+      signal: "i-prefer",
+    });
+  }
+}
+
+function collectInstructionSignals(line: string, candidates: PersistenceCandidate[]): void {
+  for (const match of line.matchAll(/\b(always|never)\s+use\s+([^\n.!?]+[.!?]?)/gi)) {
+    const instruction = cleanStatement(`${capitalize(match[1])} use ${match[2]}`);
+    if (!instruction) continue;
+    pushCandidate(candidates, {
+      title: titleFromStatement(instruction),
+      description: instruction,
+      body: instruction,
+      type: "instruction",
+      scope: inferScope(instruction, "personal"),
+      confidence: 0.92,
+      signal: `${match[1].toLowerCase()}-use`,
+    });
+  }
+}
+
+function collectDecisionSignals(line: string, candidates: PersistenceCandidate[]): void {
+  const patterns = [
+    /\bwe\s+decided\s+(?:that\s+|to\s+)?([^\n.!?]+[.!?]?)/gi,
+    /\bwe(?:'re|\s+are)\s+using\s+([^\n.!?]+[.!?]?)/gi,
+    /\bdecision\s*:\s*([^\n.!?]+[.!?]?)/gi,
+  ];
+  for (const pattern of patterns) {
+    for (const match of line.matchAll(pattern)) {
+      const decision = cleanStatement(match[1]);
+      if (!decision) continue;
+      pushCandidate(candidates, {
+        title: `Decision: ${titleFromStatement(decision)}`,
+        description: decision,
+        body: decision,
+        type: "decision",
+        scope: inferScope(decision, "project"),
+        confidence: 0.9,
+        signal: "decision",
+      });
+    }
+  }
+}
+
+function collectUrlSignals(line: string, candidates: PersistenceCandidate[]): void {
+  for (const match of line.matchAll(/https?:\/\/[^\s)\]}>"]+/gi)) {
+    const url = match[0].replace(/[.,;:!?]+$/, "");
+    const context = cleanStatement(line.replace(/\s+/g, " "));
+    pushCandidate(candidates, {
+      title: `External reference: ${urlTitle(url)}`,
+      description: context || `External reference ${url}`,
+      body: context || `External reference: ${url}`,
+      type: "reference",
+      scope: inferScope(context, "personal"),
+      confidence: 0.88,
+      signal: "url",
+    });
+  }
+}
+
+function pushCandidate(
+  candidates: PersistenceCandidate[],
+  input: { title: string; description: string; body: string; type: string; scope: "personal" | "project"; confidence: number; signal: string },
+): void {
+  const title = input.title.trim();
+  const body = input.body.trim();
+  if (!title || !body) return;
+  candidates.push({
+    fileName: safeMemoryFileName(title),
+    title,
+    description: truncate(input.description.trim(), 160),
+    body,
+    metadata: {
+      type: input.type,
+      scope: input.scope,
+      signal: input.signal,
+      portability: shouldUseHostLocalStore(body) ? "host-local" : "shared",
+    },
+    confidence: input.confidence,
+  });
+}
+
+function routePersistenceCandidates(args: {
+  candidates: PersistenceCandidate[];
+  stores: ResolvedStorePaths;
+}): Partial<Record<MemoryStoreKey, { storeDir: string; candidates: PersistenceCandidate[] }>> {
+  const routes: Partial<Record<MemoryStoreKey, { storeDir: string; candidates: PersistenceCandidate[] }>> = {
+    personalShared: { storeDir: args.stores.personalShared, candidates: [] },
+    personalLocal: { storeDir: args.stores.personalLocal, candidates: [] },
+    ...(args.stores.projectShared ? { projectShared: { storeDir: args.stores.projectShared, candidates: [] } } : {}),
+    ...(args.stores.projectLocal ? { projectLocal: { storeDir: args.stores.projectLocal, candidates: [] } } : {}),
+  };
+
+  for (const candidate of args.candidates) {
+    const wantsProject = candidate.metadata.scope === "project" && Boolean(args.stores.projectShared || args.stores.projectLocal);
+    const wantsLocal = candidate.metadata.portability === "host-local" || shouldUseHostLocalStore(candidate.body);
+    const storeKey: MemoryStoreKey = wantsProject
+      ? (wantsLocal && args.stores.projectLocal ? "projectLocal" : "projectShared")
+      : (wantsLocal ? "personalLocal" : "personalShared");
+    const route = routes[storeKey];
+    if (!route) continue;
+    const scope = storeKey.startsWith("project") ? "project" : "personal";
+    const portability = storeKey.endsWith("Local") ? "host-local" : "shared";
+    route.candidates.push({
+      ...candidate,
+      metadata: {
+        ...candidate.metadata,
+        scope,
+        portability,
+      },
+    });
+  }
+
+  return routes;
+}
+
+function storeMetadataContext(args: {
+  storeKey: MemoryStoreKey;
+  hostId: string;
+  projectId?: string;
+  stores: ResolvedStorePaths;
+}): StoreMetadataContext {
+  return {
+    storeKey: args.storeKey,
+    hostId: args.hostId,
+    projectId: args.projectId,
+    sharedPortable: args.stores.sharedPortable,
+  };
+}
+
+function parseLlmCandidates(raw: string): PersistenceCandidate[] {
+  const parsed = parseJsonObject(raw);
+  const values = Array.isArray(parsed) ? parsed : isRecord(parsed) && Array.isArray(parsed.candidates) ? parsed.candidates : null;
+  if (!values) throw new Error("saveExtraction did not return a candidates array");
+  return values.slice(0, 20).map((value) => normalizeLlmCandidate(value)).filter((candidate): candidate is PersistenceCandidate => Boolean(candidate));
+}
+
+function normalizeLlmCandidate(value: unknown): PersistenceCandidate | null {
+  if (!isRecord(value)) return null;
+  const body = stringValue(value.body).trim();
+  const title = truncate((stringValue(value.title) || titleFromStatement(body)).trim(), 80);
+  if (!body || !title) return null;
+  const description = truncate((stringValue(value.description) || body).trim(), 160);
+  const metadataInput = isRecord(value.metadata) ? value.metadata : {};
+  const metadata: Record<string, string> = {};
+  for (const [key, metadataValue] of Object.entries(metadataInput)) {
+    if (typeof metadataValue === "string" && metadataValue.trim()) metadata[key] = metadataValue.trim();
+  }
+  metadata.type ||= "reference";
+  metadata.scope = metadata.scope === "project" ? "project" : "personal";
+  metadata.portability = metadata.portability === "host-local" || shouldUseHostLocalStore(body) ? "host-local" : "shared";
+  return {
+    fileName: safeMemoryFileName(stringValue(value.fileName) || title),
+    title,
+    description,
+    body,
+    metadata,
+    confidence: typeof value.confidence === "number" ? Math.max(0, Math.min(1, value.confidence)) : 0.85,
+  };
+}
+
+function parseJsonObject(raw: string): unknown {
+  const trimmed = raw.trim();
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    const match = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i) ?? trimmed.match(/(\{[\s\S]*\}|\[[\s\S]*\])/);
+    if (!match) throw new Error("saveExtraction returned invalid JSON");
+    return JSON.parse(match[1]);
+  }
+}
+
+function buildSaveExtractionPrompt(exchangeText: string): string {
+  return [
+    "Current exchange:",
+    "<exchange>",
+    exchangeText,
+    "</exchange>",
+    "Extract only durable memory candidates. Return JSON only.",
+  ].join("\n");
+}
+
+function messageText(message: unknown): string {
+  if (!isRecord(message)) return "";
+  const role = typeof message.role === "string" ? message.role : "message";
+  const content = contentText(message.content);
+  return content ? `${role}: ${content}` : "";
+}
+
+function contentText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((part) => isRecord(part) && part.type === "text" && typeof part.text === "string" ? part.text : "")
+    .filter(Boolean)
+    .join("\n");
+}
+
+function assistantText(message: AssistantMessage): string {
+  return message.content
+    .map((part) => part.type === "text" ? part.text : "")
+    .filter(Boolean)
+    .join("\n");
+}
+
+function splitSignalLines(text: string): string[] {
+  return text
+    .split(/\n+/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+function cleanStatement(value: string): string {
+  return value.replace(/^[-*\s]+/, "").replace(/\s+/g, " ").trim();
+}
+
+function inferScope(text: string, fallback: "personal" | "project"): "personal" | "project" {
+  return /\b(this|the)\s+(project|repo|repository)|\bproject\b|\brepo\b|\brepository\b/i.test(text) ? "project" : fallback;
+}
+
+function titleFromStatement(statement: string): string {
+  const words = statement.replace(/https?:\/\/\S+/gi, "external reference").split(/\s+/).filter(Boolean).slice(0, 8).join(" ");
+  return truncate(capitalize(words.replace(/[.?!]+$/, "")), 80) || "Memory note";
+}
+
+function urlTitle(url: string): string {
+  try {
+    const parsed = new URL(url);
+    const path = parsed.pathname.split("/").filter(Boolean).slice(0, 2).join(" /");
+    return path ? `${parsed.hostname} ${path}` : parsed.hostname;
+  } catch {
+    return url;
+  }
+}
+
+function safeMemoryFileName(input: string): string {
+  const base = input.endsWith(".md") ? input.slice(0, -3) : input;
+  const slug = base
+    .toLowerCase()
+    .replace(/https?:\/\//g, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 72);
+  return `${slug || `memory-${shortHash(input)}`}.md`;
+}
+
+function shortHash(input: string): string {
+  return createHash("sha256").update(input).digest("hex").slice(0, 8);
+}
+
+function truncate(value: string, max: number): string {
+  return value.length <= max ? value : value.slice(0, max - 1).trimEnd() + "…";
+}
+
+function capitalize(value: string): string {
+  return value.length ? value[0].toUpperCase() + value.slice(1) : value;
+}
+
+function stringValue(value: unknown): string {
+  return typeof value === "string" ? value : "";
 }
 
 function assertSafeCandidateFileName(fileName: string): void {
@@ -87,4 +588,8 @@ function assertSafeCandidateFileName(fileName: string): void {
 
 function looksSecret(body: string): boolean {
   return /(api[_-]?key|token|secret|sk-[a-z0-9]+)/i.test(body);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

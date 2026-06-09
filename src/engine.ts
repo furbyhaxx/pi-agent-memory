@@ -1,3 +1,4 @@
+import type { PersistenceOutcome } from "./persistence.ts";
 import type { RecallDebugSnapshot, RecallEntry, RecallIndexEntry } from "./recall.ts";
 import type { MemoryDreamConfig, MemoryModelChains, MemoryRecallConfig } from "./types.ts";
 
@@ -18,6 +19,7 @@ export interface MemoryRuntimeState {
   dream: MemoryDreamConfig;
   modelChains: MemoryModelChains;
   lastDreamAt?: string;
+  lastPersistence?: PersistenceOutcome;
 }
 
 export class MemoryEngine {
@@ -60,6 +62,15 @@ export class MemoryEngine {
 
   noteRecallDebug(snapshot: RecallDebugSnapshot): void {
     this.lastRecallDebug = snapshot;
+  }
+
+  notePersistenceOutcome(outcome: PersistenceOutcome): void {
+    if (this.runtimeState) {
+      this.runtimeState = {
+        ...this.runtimeState,
+        lastPersistence: outcome,
+      };
+    }
   }
 
   getRecallDebug(): RecallDebugSnapshot | undefined {
@@ -115,6 +126,7 @@ export class MemoryEngine {
       "- activeStores:",
       ...formatStoreLines(this.runtimeState),
       `- lastDreamAt: ${this.runtimeState.lastDreamAt ?? "(never)"}`,
+      `- lastPersistence: ${formatPersistenceOutcome(this.runtimeState.lastPersistence)}`,
     ].join("\n");
   }
 
@@ -223,4 +235,10 @@ function formatStoreLines(state: MemoryRuntimeState): string[] {
     .filter((entry): entry is [MemoryStoreKey, string] => Boolean(entry[1]))
     .map(([key, path]) => `  - ${key}: ${path} (${state.indexedRecallEntryCounts[key] ?? 0} indexed recall entries)`);
   return lines.length > 0 ? lines : ["  - (none)"];
+}
+
+function formatPersistenceOutcome(outcome: PersistenceOutcome | undefined): string {
+  if (!outcome) return "(none)";
+  const model = outcome.usedModelRef ? ` via ${outcome.usedModelRef}${outcome.usedSessionFallback ? " (session fallback)" : ""}` : "";
+  return `${outcome.source}${model}, ${outcome.created} created, ${outcome.updated} updated, ${outcome.skipped} skipped`;
 }

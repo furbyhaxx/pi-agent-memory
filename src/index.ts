@@ -10,6 +10,7 @@ import { MemoryEngine, type MemoryStoreKey } from "./engine.ts";
 import { normalizeGitRemote, resolveHostId, resolveProjectFingerprint, resolveStableProjectId } from "./identity.ts";
 import { isSafeMemoryFileName, parseMemoryFile, parseMemoryIndexWithWarnings } from "./memory-files.ts";
 import { pruneActiveStores, reindexActiveStores, renderPruneReport, renderReindexReport } from "./maintenance.ts";
+import { exchangeTextFromMessages, persistExchangeMemories, runSaveExtractionWithModelRouter } from "./persistence.ts";
 import { buildRecallDebugSnapshot, renderRecallReminder, selectRecallCandidates, type RecallEntry, type RecallIndexEntry } from "./recall.ts";
 import { listActiveStores, resolveStorePaths, type ResolvedStorePaths } from "./stores.ts";
 import { renderMemorySearchReport, searchMemoryStores } from "./search.ts";
@@ -164,6 +165,45 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
       systemPrompt: `${event.systemPrompt}\n\n<memory-runtime>\n${prepared.reminder}\n</memory-runtime>`,
     };
   });
+
+  pi.on("agent_end", async (event, ctx) => {
+    if (!currentRuntime) return undefined;
+    const saveExtractionChain = currentRuntime.config.memory.modelChains.saveExtraction;
+    let usedModel: { usedModelRef: string; usedSessionFallback: boolean } | undefined;
+    const llmExtractor = saveExtractionChain.length > 0
+      ? async () => {
+        const result = await runSaveExtractionWithModelRouter({
+          exchangeText: exchangeTextFromMessages(event.messages),
+          configuredChain: saveExtractionChain,
+          sessionModelRef: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined,
+          modelRegistry: ctx.modelRegistry,
+          signal: ctx.signal,
+          now: () => engine.getNow(),
+        });
+        usedModel = { usedModelRef: result.usedModelRef, usedSessionFallback: result.usedSessionFallback };
+        return result.text;
+      }
+      : undefined;
+    const outcome = await persistExchangeMemories({
+      backend,
+      stores: currentRuntime.stores,
+      hostId: currentRuntime.hostId,
+      projectId: currentRuntime.projectId,
+      archiveStamp: archiveStampFromTime(engine.getNow()),
+      messages: event.messages,
+      llmExtractor,
+    });
+    if (usedModel) {
+      outcome.usedModelRef = usedModel.usedModelRef;
+      outcome.usedSessionFallback = usedModel.usedSessionFallback;
+    }
+    engine.notePersistenceOutcome(outcome);
+    currentRuntime = await refreshRecallRuntime({ currentRuntime, backend, engine });
+    if (ctx.hasUI && outcome.created + outcome.updated > 0) {
+      ctx.ui.setStatus("pi-agent-memory", `memory saved: ${outcome.created} created, ${outcome.updated} updated`);
+    }
+    return undefined;
+  });
 }
 
 function resolveProjectTrustDecision(agentDir: string, cwd: string): boolean | null {
@@ -257,6 +297,10 @@ function latestMetadataTimestamp(metadata: StoreMetadata[], key: "lastDreamAt" |
     .filter((value): value is string => Boolean(value))
     .sort()
     .at(-1) ?? null;
+}
+
+function archiveStampFromTime(time: number): string {
+  return new Date(time).toISOString().replace(/[:.]/g, "-");
 }
 
 async function refreshRecallRuntime(args: {

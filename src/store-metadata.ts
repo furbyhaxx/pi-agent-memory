@@ -67,6 +67,19 @@ export async function incrementStoreSessionCount(args: {
   }));
 }
 
+export async function incrementStoreMutationCount(args: {
+  backend: MemoryBackend;
+  storeDir: string;
+  context: StoreMetadataContext;
+  amount: number;
+}): Promise<StoreMetadataUpdateResult> {
+  const amount = Math.max(0, Math.trunc(args.amount));
+  return updateStoreMetadata(args, (metadata) => ({
+    ...metadata,
+    mutationCountSinceLastDream: metadata.mutationCountSinceLastDream + amount,
+  }));
+}
+
 export async function touchStoreMaintenance(args: {
   backend: MemoryBackend;
   storeDir: string;
