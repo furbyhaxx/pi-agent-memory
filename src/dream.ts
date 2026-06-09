@@ -6,7 +6,7 @@ import { completeTextWithFallback, type ModelRouterRegistry } from "./model-rout
 import { pruneActiveStores, reindexActiveStores, type ActiveStoreMaintenanceResult } from "./maintenance.ts";
 import { touchStoreDream } from "./store-metadata.ts";
 import { listActiveStores, type ResolvedStorePaths } from "./stores.ts";
-import { findRecentSessionFiles, readSessionTranscriptPreview } from "./transcripts.ts";
+import { findRecentSessionFiles, readSanitizedSessionTranscriptPreview } from "./transcripts.ts";
 
 export function shouldRunDream(args: {
   nowMs: number;
@@ -248,7 +248,7 @@ function gatherTranscriptPreviews(transcriptDir: string | undefined, warnings: s
   try {
     return findRecentSessionFiles(transcriptDir).flatMap((path) => {
       try {
-        return [`Transcript ${path}\n${readSessionTranscriptPreview(path)}`];
+        return [`Transcript ${path}\n${readSanitizedSessionTranscriptPreview(path)}`];
       } catch (error) {
         warnings.push(`failed to read transcript preview ${path}: ${error instanceof Error ? error.message : String(error)}`);
         return [];
@@ -302,6 +302,12 @@ async function applyDreamPlan(args: {
       continue;
     }
     try {
+      const existing = await args.backend.readText(join(target.path, create.fileName));
+      if (existing !== null) {
+        resultByStore.get(target.key)?.warnings.push(`${create.fileName}: planned create target already exists; create skipped`);
+        createFailures++;
+        continue;
+      }
       await args.backend.writeText(join(target.path, create.fileName), renderMemoryFile({
         name: create.fileName.replace(/\.md$/, ""),
         description: create.description || create.title,
@@ -428,8 +434,8 @@ async function verifyArchiveWithFallback(args: { verifier: StalenessVerifier; pr
   try {
     return parseStalenessVerification(normalizeStalenessVerificationResult(await args.verifier(args.prompt)).text);
   } catch (error) {
-    args.warnings?.push(`${args.fileName}: stalenessVerification failed; used deterministic archive fallback: ${error instanceof Error ? error.message : String(error)}`);
-    return { archive: true, reason: "verification fallback" };
+    args.warnings?.push(`${args.fileName}: stalenessVerification failed closed; archive skipped: ${error instanceof Error ? error.message : String(error)}`);
+    return { archive: false, reason: "verification failed closed" };
   }
 }
 
@@ -446,6 +452,9 @@ function buildStalenessPrompt(args: { storeKey: string; fileName: string; reason
 function parseStalenessVerification(raw: string): { archive: boolean; reason?: string } {
   const parsed = parseJson(raw);
   if (!isRecord(parsed)) throw new Error("stalenessVerification did not return an object");
+  if (parsed.archive !== true && parsed.archive !== false && parsed.stale !== true && parsed.stale !== false) {
+    throw new Error("stalenessVerification did not return archive boolean");
+  }
   return {
     archive: parsed.archive === true || parsed.stale === true,
     reason: stringValue(parsed.reason).trim() || undefined,

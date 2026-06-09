@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { MEMORY_COMMAND_SPECS } from "../src/commands.ts";
 import { MemoryEngine } from "../src/engine.ts";
+import { resolveCurrentSessionTranscriptDir } from "../src/index.ts";
 
 assert.deepEqual(
   MEMORY_COMMAND_SPECS.map((command) => command.name),
@@ -122,6 +123,8 @@ assert.equal(engine.renderConfigReport().includes("recall.maxReminderChars: 6000
 assert.equal(engine.renderRecallDebugReport().includes("runtimeWarnings"), true);
 assert.equal(engine.shouldUseProjectMemory({ trustedProject: false, projectId: "pi-agent-memory-main" }), false);
 assert.equal(engine.shouldUseProjectMemory({ trustedProject: true, projectId: "pi-agent-memory-main" }), true);
+assert.equal(resolveCurrentSessionTranscriptDir({ sessionManager: { getSessionFile: () => "/tmp/current-session/session.jsonl", getSessionDir: () => "/tmp/global-sessions" } } as any), "/tmp/current-session");
+assert.equal(resolveCurrentSessionTranscriptDir({ sessionManager: { getSessionFile: () => undefined, getSessionDir: () => "/tmp/current-session-dir" } } as any), "/tmp/current-session-dir");
 
 const distinctReports = new Set(
   ["memory:status", "memory:inspect", "memory:recall-debug", "memory:project-id", "memory:models", "memory:config"].map((command) =>

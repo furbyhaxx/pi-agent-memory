@@ -96,6 +96,24 @@ assert.equal(stalenessPrompts[0].includes("Do not archive this one."), true);
 assert.equal(await backend.readText(join(verifiedPruneStore, "b-second.md")) !== null, true);
 assert.equal(verifiedPruned.results.find((result) => result.storeKey === "personalShared")?.warnings.some((warning) => warning.includes("duplicate archive rejected by stalenessVerification")), true);
 
+const failedVerificationPruneStore = join(root, "failed-verification-prune", "personal");
+await backend.writeText(join(failedVerificationPruneStore, "a-first.md"), `---\nname: a-first\ndescription: Failed verifier duplicate\nmetadata: {}\n---\nKeep this one.\n`);
+await backend.writeText(join(failedVerificationPruneStore, "b-second.md"), `---\nname: b-second\ndescription: Failed verifier duplicate\nmetadata: {}\n---\nDo not archive when verifier output is invalid.\n`);
+const failedVerificationPruned = await pruneActiveStores({
+  backend,
+  stores: {
+    personalShared: failedVerificationPruneStore,
+    personalLocal: join(root, "failed-verification-prune", "local-empty"),
+    sharedPortable: false,
+  },
+  hostId: "host-a",
+  now: () => Date.parse("2026-06-09T12:42:00.000Z"),
+  stalenessVerifier: async () => JSON.stringify({ archive: "yes" }),
+});
+assert.equal(await backend.readText(join(failedVerificationPruneStore, "b-second.md")) !== null, true);
+assert.equal(failedVerificationPruned.results.find((result) => result.storeKey === "personalShared")?.archivedFiles.length, 0);
+assert.equal(failedVerificationPruned.results.find((result) => result.storeKey === "personalShared")?.warnings.some((warning) => warning.includes("stalenessVerification failed closed; archive skipped")), true);
+
 const archiveFailureStore = join(root, "archive-failure", "personal");
 await backend.writeText(join(archiveFailureStore, "a-first.md"), `---\nname: a-first\ndescription: Collision title\nmetadata: {}\n---\nKeep this one.\n`);
 await backend.writeText(join(archiveFailureStore, "b-second.md"), `---\nname: b-second\ndescription: Collision title\nmetadata: {}\n---\nArchive succeeds.\n`);

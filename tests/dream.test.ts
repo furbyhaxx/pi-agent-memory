@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFsMemoryBackend } from "../src/backend.ts";
@@ -110,12 +110,22 @@ const modelStores: ResolvedStorePaths = {
   sharedPortable: false,
 };
 await backend.writeText(join(modelStore, "old.md"), `---\nname: old\ndescription: Old memory\nmetadata: {}\n---\nOld body.\n`);
+const currentTranscriptDir = join(root, "transcripts", "current-session");
+const otherTranscriptDir = join(root, "transcripts", "other-session");
+mkdirSync(currentTranscriptDir, { recursive: true });
+mkdirSync(otherTranscriptDir, { recursive: true });
+writeFileSync(join(currentTranscriptDir, "current.jsonl"), [
+  JSON.stringify({ type: "message", message: { role: "user", content: [{ type: "text", text: "durable current-session context" }] } }),
+  JSON.stringify({ type: "message", message: { role: "toolResult", content: [{ type: "text", text: "token=current-tool-result-secret" }] } }),
+].join("\n"));
+writeFileSync(join(otherTranscriptDir, "other.jsonl"), JSON.stringify({ type: "message", message: { role: "user", content: [{ type: "text", text: "other-session global context must not be used" }] } }));
 const prompts: string[] = [];
 const modelDream = await runDreamMaintenance({
   backend,
   stores: modelStores,
   hostId: "host-a",
   now: () => Date.parse("2026-06-09T13:00:00.000Z"),
+  transcriptDir: currentTranscriptDir,
   dreamPlanner: async (prompt) => {
     prompts.push(prompt);
     return {
@@ -132,6 +142,10 @@ assert.equal(modelDream.source, "llm");
 assert.equal(modelDream.usedModelRef, "test/model");
 assert.equal(prompts[0].includes("Store summaries"), true);
 assert.equal(prompts[0].includes("Old body."), true);
+assert.equal(prompts[0].includes("durable current-session context"), true);
+assert.equal(prompts[0].includes("current-tool-result-secret"), false);
+assert.equal(prompts[0].includes("[redacted toolResult output]"), true);
+assert.equal(prompts[0].includes("other-session global context must not be used"), false);
 assert.equal(await backend.readText(join(modelStore, "old.md")), null);
 const modelDreamCreated = parseMemoryFile((await backend.readText(join(modelStore, "new.md"))) ?? "");
 assert.equal(modelDreamCreated.body.includes("New body."), true);
@@ -198,6 +212,30 @@ assert.equal(unsafePlanDream.source, "llm");
 assert.equal(await backend.readText(join(unsafePlanStore, "old.md")) !== null, true);
 assert.equal(unsafePlanDream.warnings.some((warning) => warning.includes("invalid create target")), true);
 
+const overwritePlanStore = join(root, "overwrite-plan", "personal");
+const overwritePlanStores: ResolvedStorePaths = {
+  personalShared: overwritePlanStore,
+  personalLocal: join(root, "overwrite-plan", "local"),
+  sharedPortable: false,
+};
+await backend.writeText(join(overwritePlanStore, "old.md"), `---\nname: old\ndescription: Existing memory\nmetadata: {}\n---\nExisting body must remain.\n`);
+const overwritePlanDream = await runDreamMaintenance({
+  backend,
+  stores: overwritePlanStores,
+  hostId: "host-a",
+  now: () => Date.parse("2026-06-09T13:32:00.000Z"),
+  dreamPlanner: async () => JSON.stringify({
+    creates: [{ fileName: "old.md", title: "Replacement", description: "Replacement", body: "Replacement body must not overwrite.", metadata: { scope: "personal" } }],
+    archives: [{ storeKey: "personalShared", fileName: "old.md" }],
+  }),
+});
+assert.equal(overwritePlanDream.source, "llm");
+assert.equal((await backend.readText(join(overwritePlanStore, "old.md")))?.includes("Existing body must remain."), true);
+assert.equal((await backend.readText(join(overwritePlanStore, "old.md")))?.includes("Replacement body must not overwrite."), false);
+assert.equal(overwritePlanDream.warnings.some((warning) => warning.includes("planned create target already exists")), true);
+assert.equal(overwritePlanDream.warnings.some((warning) => warning.includes("planned archives skipped")), true);
+assert.equal(overwritePlanDream.results.find((result) => result.storeKey === "personalShared")?.archivedFiles.length, 0);
+
 const mixedMalformedPlanStore = join(root, "mixed-malformed-plan", "personal");
 const mixedMalformedPlanStores: ResolvedStorePaths = {
   personalShared: mixedMalformedPlanStore,
@@ -246,6 +284,25 @@ const verifiedArchiveDream = await runDreamMaintenance({
 assert.equal(stalenessPrompts[0].includes("Still valid body."), true);
 assert.equal(await backend.readText(join(verifiedArchiveStore, "keep.md")) !== null, true);
 assert.equal(verifiedArchiveDream.warnings.some((warning) => warning.includes("planned archive rejected by stalenessVerification")), true);
+
+const failedStalenessStore = join(root, "failed-staleness", "personal");
+const failedStalenessStores: ResolvedStorePaths = {
+  personalShared: failedStalenessStore,
+  personalLocal: join(root, "failed-staleness", "local"),
+  sharedPortable: false,
+};
+await backend.writeText(join(failedStalenessStore, "keep.md"), `---\nname: keep\ndescription: Keep memory\nmetadata: {}\n---\nDo not archive when verification fails.\n`);
+const failedStalenessDream = await runDreamMaintenance({
+  backend,
+  stores: failedStalenessStores,
+  hostId: "host-a",
+  now: () => Date.parse("2026-06-09T13:42:00.000Z"),
+  dreamPlanner: async () => JSON.stringify({ creates: [], archives: [{ storeKey: "personalShared", fileName: "keep.md" }] }),
+  stalenessVerifier: async () => "not json",
+});
+assert.equal(await backend.readText(join(failedStalenessStore, "keep.md")) !== null, true);
+assert.equal(failedStalenessDream.warnings.some((warning) => warning.includes("stalenessVerification failed closed; archive skipped")), true);
+assert.equal(failedStalenessDream.results.find((result) => result.storeKey === "personalShared")?.archivedFiles.length, 0);
 
 const failedPlanStore = join(root, "failed-plan", "personal");
 const failedPlanStores: ResolvedStorePaths = {

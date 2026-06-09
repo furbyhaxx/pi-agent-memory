@@ -718,7 +718,7 @@ export function sanitizeExchangeTextForSaveExtractionModel(exchangeText: string)
 
     const prefixed = rolePrefixedLine(line);
     if (prefixed) {
-      redactingRole = prefixed.role === "tool" || prefixed.role === "function" ? prefixed.role : null;
+      redactingRole = toolOutputRoleLabel(prefixed.role);
       emittedRedaction = false;
       if (redactingRole) {
         lines.push(`${redactingRole}: [redacted ${redactingRole} output]`);
@@ -810,16 +810,27 @@ function userAuthoredTextFromExchangeText(exchangeText: string): string {
 }
 
 function rolePrefixedLine(line: string): { role: string; text: string } | null {
-  const match = line.match(/^\s*(user|assistant|tool|system|developer|function)\s*:\s*(.*)$/i);
-  return match ? { role: match[1].toLowerCase(), text: match[2] } : null;
+  const match = line.match(/^\s*(user|assistant|toolResult|tool|system|developer|function)\s*:\s*(.*)$/i);
+  return match ? { role: canonicalRoleLabel(match[1]), text: match[2] } : null;
 }
 
 function messageText(message: unknown): string {
   if (!isRecord(message)) return "";
-  const role = typeof message.role === "string" ? message.role : "message";
-  if (role === "tool" || role === "function") return `${role}: [redacted ${role} output]`;
+  const role = typeof message.role === "string" ? canonicalRoleLabel(message.role) : "message";
+  const redactedRole = toolOutputRoleLabel(role);
+  if (redactedRole) return `${redactedRole}: [redacted ${redactedRole} output]`;
   const content = contentText(message.content);
   return content ? `${role}: ${content}` : "";
+}
+
+function canonicalRoleLabel(role: string): string {
+  return role.toLowerCase() === "toolresult" ? "toolResult" : role.toLowerCase();
+}
+
+function toolOutputRoleLabel(role: string): string | null {
+  const normalized = role.toLowerCase();
+  if (normalized === "toolresult") return "toolResult";
+  return normalized === "tool" || normalized === "function" ? normalized : null;
 }
 
 function contentText(content: unknown): string {

@@ -2,7 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { getAgentDir, hasProjectTrustInputs, ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 import { execFileSync } from "node:child_process";
 import { hostname } from "node:os";
-import { basename, join, resolve as resolvePath } from "node:path";
+import { basename, dirname, join, resolve as resolvePath } from "node:path";
 import { createFsMemoryBackend, type MemoryBackend } from "./backend.ts";
 import { loadMemoryConfig } from "./config.ts";
 import { registerMemoryCommands } from "./commands.ts";
@@ -80,7 +80,7 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
     }
     if (command === "memory:dream") {
       if (!currentRuntime) return "pi-agent-memory dream: no runtime state recorded yet.";
-      const result = await executeDreamPass({ currentRuntime, backend, engine, ctx, transcriptDir: join(getAgentDir(), "sessions") });
+      const result = await executeDreamPass({ currentRuntime, backend, engine, ctx, transcriptDir: resolveCurrentSessionTranscriptDir(ctx) });
       currentRuntime = await refreshRecallRuntime({ currentRuntime, backend, engine });
       return renderDreamCommandReport(result);
     }
@@ -163,7 +163,7 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
       engine.updateLoadedRecallEntries([]);
       currentRuntime = { config: configResult.config, stores, hostId, projectId, recallIndexEntries: loadedIndex.entries, recallWarnings };
       if (isDreamDue({ metadata: storeMetadata.metadata, config: configResult.config, nowMs: engine.getNow() })) {
-        const result = await executeDreamPass({ currentRuntime, backend, engine, ctx, transcriptDir: join(agentDir, "sessions") });
+        const result = await executeDreamPass({ currentRuntime, backend, engine, ctx, transcriptDir: resolveCurrentSessionTranscriptDir(ctx) });
         currentRuntime = await refreshRecallRuntime({ currentRuntime, backend, engine });
         if (ctx.hasUI) ctx.ui.setStatus("pi-agent-memory", `dream completed: ${result.source}`);
       }
@@ -241,7 +241,7 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
       currentRuntime = await refreshRecallRuntime({ currentRuntime, backend, engine });
       const metadata = await readActiveStoreMetadata({ backend, stores: currentRuntime.stores });
       if (isDreamDue({ metadata: metadata.metadata, config: currentRuntime.config, nowMs: engine.getNow() })) {
-        const dream = await executeDreamPass({ currentRuntime, backend, engine, ctx, transcriptDir: join(getAgentDir(), "sessions") });
+        const dream = await executeDreamPass({ currentRuntime, backend, engine, ctx, transcriptDir: resolveCurrentSessionTranscriptDir(ctx) });
         currentRuntime = await refreshRecallRuntime({ currentRuntime, backend, engine });
         if (ctx.hasUI) ctx.ui.setStatus("pi-agent-memory", `dream completed: ${dream.source}`);
       }
@@ -298,6 +298,11 @@ function resolveProjectTrustOverride(argv: readonly string[]): boolean | undefin
 
 function normalizeCwd(cwd: string): string {
   return resolvePath(cwd);
+}
+
+export function resolveCurrentSessionTranscriptDir(ctx: Pick<ExtensionContext, "sessionManager">): string | undefined {
+  const sessionFile = ctx.sessionManager.getSessionFile();
+  return sessionFile ? dirname(sessionFile) : ctx.sessionManager.getSessionDir();
 }
 
 function resolveGitOrigin(cwd: string): string | null {
@@ -647,7 +652,7 @@ function buildStalenessVerifier(args: {
     } catch (error) {
       args.engine.noteModelUsage("stalenessVerification", {
         fallback: true,
-        fallbackReason: `stalenessVerification model failed; used deterministic archive fallback: ${error instanceof Error ? error.message : String(error)}`,
+        fallbackReason: `stalenessVerification model failed closed; archive skipped: ${error instanceof Error ? error.message : String(error)}`,
       });
       throw error;
     }

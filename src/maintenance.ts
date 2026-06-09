@@ -244,8 +244,8 @@ async function verifyDuplicateArchiveWithFallback(args: { verifier: StalenessVer
     const result = await args.verifier(args.prompt);
     return parseStalenessResult(typeof result === "string" ? result : result.text);
   } catch (error) {
-    args.warnings.push(`${args.fileName}: stalenessVerification failed; used deterministic archive fallback: ${error instanceof Error ? error.message : String(error)}`);
-    return { archive: true, reason: "verification fallback" };
+    args.warnings.push(`${args.fileName}: stalenessVerification failed closed; archive skipped: ${error instanceof Error ? error.message : String(error)}`);
+    return { archive: false, reason: "verification failed closed" };
   }
 }
 
@@ -262,9 +262,13 @@ function buildDuplicateStalenessPrompt(args: { storeKey?: MemoryStoreKey; fileNa
 function parseStalenessResult(raw: string): { archive: boolean; reason?: string } {
   const trimmed = raw.trim();
   const parsed = JSON.parse(trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1] ?? trimmed.match(/(\{[\s\S]*\})/)?.[1] ?? trimmed);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("stalenessVerification did not return an object");
+  if (parsed.archive !== true && parsed.archive !== false && parsed.stale !== true && parsed.stale !== false) {
+    throw new Error("stalenessVerification did not return archive boolean");
+  }
   return {
-    archive: parsed?.archive === true || parsed?.stale === true,
-    reason: typeof parsed?.reason === "string" ? parsed.reason : undefined,
+    archive: parsed.archive === true || parsed.stale === true,
+    reason: typeof parsed.reason === "string" ? parsed.reason : undefined,
   };
 }
 
