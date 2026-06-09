@@ -160,6 +160,32 @@ const supersededIndex = await backend.readText(join(storeDir, "MEMORY.md"));
 assert.equal(supersededIndex?.includes("new-topic.md"), true);
 assert.equal(supersededIndex?.includes("old-topic.md"), false);
 
+await backend.writeText(join(storeDir, "MEMORY.md"), "- [Stale topic](missing-topic.md) — stale hook\n");
+const staleSupersessionResult = await applyPersistenceDecisions({
+  backend,
+  storeDir,
+  archiveStamp: "2026-06-09T12-02-30Z",
+  candidates: [
+    {
+      fileName: "replacement-topic.md",
+      title: "Stale topic",
+      description: "replacement hook",
+      body: "Replacement topic body.",
+      metadata: {
+        type: "reference",
+        scope: "personal",
+        portability: "shared",
+      },
+      confidence: 0.95,
+    },
+  ],
+});
+assert.equal(staleSupersessionResult.created, 1);
+assert.match(staleSupersessionResult.warnings?.[0] ?? "", /missing-topic\.md: superseded memory file is missing/);
+const staleSupersededIndex = await backend.readText(join(storeDir, "MEMORY.md"));
+assert.equal(staleSupersededIndex?.includes("replacement-topic.md"), true);
+assert.equal(staleSupersededIndex?.includes("missing-topic.md"), false);
+
 const extracted = await extractPersistenceCandidates({
   exchangeText: [
     "remember that reviews should mention test results.",
@@ -176,6 +202,29 @@ assert.equal(extracted.candidates.some((candidate) => candidate.metadata.type ==
 assert.equal(extracted.candidates.some((candidate) => candidate.metadata.type === "decision" && candidate.metadata.scope === "project"), true);
 assert.equal(extracted.candidates.some((candidate) => candidate.metadata.type === "reference"), true);
 assert.equal(extracted.candidates.every((candidate) => !candidate.fileName.includes("/")), true);
+
+const roleAwareExtracted = await extractPersistenceCandidates({
+  messages: [
+    { role: "assistant", content: "I prefer verbose status reports. Reference: https://example.com/assistant-only" },
+    { role: "tool", content: "remember that tool output should not be persisted as a preference." },
+    { role: "user", content: "I prefer concise status reports. Reference: https://example.com/user-guide" },
+  ],
+});
+assert.equal(roleAwareExtracted.candidates.some((candidate) => candidate.body.includes("verbose status reports")), false);
+assert.equal(roleAwareExtracted.candidates.some((candidate) => candidate.body.includes("tool output")), false);
+assert.equal(roleAwareExtracted.candidates.some((candidate) => candidate.body.includes("concise status reports")), true);
+assert.equal(roleAwareExtracted.candidates.some((candidate) => candidate.body.includes("https://example.com/user-guide")), true);
+assert.equal(roleAwareExtracted.candidates.some((candidate) => candidate.body.includes("https://example.com/assistant-only")), false);
+
+const prefixedExchangeExtracted = await extractPersistenceCandidates({
+  exchangeText: [
+    "assistant: I prefer assistant-only formatting.",
+    "tool: remember that tool-only output is not a user preference.",
+    "user: Always use user-authored instructions for deterministic memory.",
+  ].join("\n"),
+});
+assert.equal(prefixedExchangeExtracted.candidates.length, 1);
+assert.equal(prefixedExchangeExtracted.candidates[0].body, "Always use user-authored instructions for deterministic memory.");
 
 const llmExtracted = await extractPersistenceCandidates({
   exchangeText: "remember that deterministic text should not be used when LLM succeeds.",
@@ -194,6 +243,28 @@ const llmExtracted = await extractPersistenceCandidates({
 assert.equal(llmExtracted.source, "llm");
 assert.equal(llmExtracted.candidates.length, 1);
 assert.equal(llmExtracted.candidates[0].fileName, "llm-extracted-preference.md");
+
+const llmExtractedWithModelUsage = await extractPersistenceCandidates({
+  exchangeText: "remember that model metadata should be surfaced.",
+  llmExtractor: async () => ({
+    text: JSON.stringify({
+      candidates: [
+        {
+          title: "LLM model usage",
+          description: "LLM extracted model usage",
+          body: "Surface model usage on extraction outcomes.",
+          metadata: { type: "instruction", scope: "personal" },
+          confidence: 0.91,
+        },
+      ],
+    }),
+    usedModelRef: "anthropic/claude-sonnet-4.5",
+    usedSessionFallback: true,
+  }),
+});
+assert.equal(llmExtractedWithModelUsage.source, "llm");
+assert.equal(llmExtractedWithModelUsage.usedModelRef, "anthropic/claude-sonnet-4.5");
+assert.equal(llmExtractedWithModelUsage.usedSessionFallback, true);
 
 const fallbackExtracted = await extractPersistenceCandidates({
   exchangeText: "remember that deterministic fallback works.",
@@ -256,5 +327,25 @@ assert.equal((await readStoreMetadata({ backend, storeDir: routeStores.personalS
 assert.equal((await readStoreMetadata({ backend, storeDir: routeStores.personalLocal })).metadata?.mutationCountSinceLastDream, 1);
 assert.equal((await readStoreMetadata({ backend, storeDir: routeStores.projectShared })).metadata?.mutationCountSinceLastDream, 1);
 assert.equal((await readStoreMetadata({ backend, storeDir: routeStores.projectLocal })).metadata?.mutationCountSinceLastDream, 1);
+
+const noProjectRoot = mkdtempSync(join(tmpdir(), "pi-agent-memory-no-project-route-"));
+const noProjectStores = {
+  personalShared: join(noProjectRoot, "shared", "personal"),
+  personalLocal: join(noProjectRoot, "hosts", "host-a", "personal"),
+  sharedPortable: true,
+};
+const noProjectOutcome = await persistExchangeMemories({
+  backend,
+  stores: noProjectStores,
+  hostId: "host-a",
+  archiveStamp: "2026-06-09T12-04-00Z",
+  exchangeText: "Decision: the project should use Vitest.",
+});
+assert.equal(noProjectOutcome.created, 0);
+assert.equal(noProjectOutcome.updated, 0);
+assert.equal(noProjectOutcome.skipped, 1);
+assert.match(noProjectOutcome.warnings[0], /skipped project-scoped memory because project stores are unavailable/);
+assert.deepEqual(await backend.listMarkdownFiles(noProjectStores.personalShared), []);
+assert.deepEqual(await backend.listMarkdownFiles(noProjectStores.personalLocal), []);
 
 console.log("persistence tests passed");

@@ -169,20 +169,15 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
   pi.on("agent_end", async (event, ctx) => {
     if (!currentRuntime) return undefined;
     const saveExtractionChain = currentRuntime.config.memory.modelChains.saveExtraction;
-    let usedModel: { usedModelRef: string; usedSessionFallback: boolean } | undefined;
     const llmExtractor = saveExtractionChain.length > 0
-      ? async () => {
-        const result = await runSaveExtractionWithModelRouter({
-          exchangeText: exchangeTextFromMessages(event.messages),
-          configuredChain: saveExtractionChain,
-          sessionModelRef: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined,
-          modelRegistry: ctx.modelRegistry,
-          signal: ctx.signal,
-          now: () => engine.getNow(),
-        });
-        usedModel = { usedModelRef: result.usedModelRef, usedSessionFallback: result.usedSessionFallback };
-        return result.text;
-      }
+      ? async () => runSaveExtractionWithModelRouter({
+        exchangeText: exchangeTextFromMessages(event.messages),
+        configuredChain: saveExtractionChain,
+        sessionModelRef: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined,
+        modelRegistry: ctx.modelRegistry,
+        signal: ctx.signal,
+        now: () => engine.getNow(),
+      })
       : undefined;
     const outcome = await persistExchangeMemories({
       backend,
@@ -193,10 +188,6 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
       messages: event.messages,
       llmExtractor,
     });
-    if (usedModel) {
-      outcome.usedModelRef = usedModel.usedModelRef;
-      outcome.usedSessionFallback = usedModel.usedSessionFallback;
-    }
     engine.notePersistenceOutcome(outcome);
     currentRuntime = await refreshRecallRuntime({ currentRuntime, backend, engine });
     if (ctx.hasUI && outcome.created + outcome.updated > 0) {
