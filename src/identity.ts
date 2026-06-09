@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
+import { withRegistryLock } from "./registry-lock.ts";
 
 export function normalizeGitRemote(input: string): string | null {
   const trimmed = input.trim();
@@ -36,14 +37,16 @@ export function resolveStableProjectId(args: {
   suggestedId: string;
   warnings?: string[];
 }): string {
-  const registry = loadRegistry(args.registryPath, args.warnings);
-  const existing = registry[args.fingerprint];
-  if (existing) return existing;
-  const projectId = resolveUniqueProjectId(registry, slugify(args.suggestedId, "project"));
-  registry[args.fingerprint] = projectId;
-  mkdirSync(dirname(args.registryPath), { recursive: true });
-  writeFileSync(args.registryPath, `${JSON.stringify(registry, null, 2)}\n`);
-  return projectId;
+  return withRegistryLock(args.registryPath, () => {
+    const registry = loadRegistry(args.registryPath, args.warnings);
+    const existing = registry[args.fingerprint];
+    if (existing) return existing;
+    const projectId = resolveUniqueProjectId(registry, slugify(args.suggestedId, "project"));
+    registry[args.fingerprint] = projectId;
+    mkdirSync(dirname(args.registryPath), { recursive: true });
+    writeFileSync(args.registryPath, `${JSON.stringify(registry, null, 2)}\n`);
+    return projectId;
+  });
 }
 
 function loadRegistry(path: string, warnings?: string[]): Record<string, string> {

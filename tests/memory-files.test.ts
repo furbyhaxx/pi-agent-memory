@@ -37,6 +37,17 @@ assert.deepEqual(index, [
   },
 ]);
 assert.equal(renderMemoryIndex(index), `- [Short commits](prefer-short-commit-messages.md) — keep messages concise\n`);
+assert.equal(
+  renderMemoryIndex([
+    {
+      title: "Bad ](evil.md)\n- corrupt",
+      fileName: "safe.md",
+      hook: "hook line one\r\n- fake entry",
+    },
+  ]),
+  `- [Bad \\]\\(evil.md\\) - corrupt](safe.md) — hook line one - fake entry\n`,
+);
+assert.equal(parseMemoryIndex(renderMemoryIndex([{ title: "Bad ](evil.md)\n- corrupt", fileName: "safe.md", hook: "hook\nnext" }]))[0].fileName, "safe.md");
 
 const tolerantIndex = parseMemoryIndexWithWarnings([
   `- [Good](good-memory.md) — safe hook`,

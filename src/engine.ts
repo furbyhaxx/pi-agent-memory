@@ -96,7 +96,7 @@ export class MemoryEngine {
     if (this.runtimeState) {
       this.runtimeState = {
         ...this.runtimeState,
-        ...(outcome.source === "deterministic-fallback" ? {} : { lastDreamAt: outcome.dreamAt }),
+        lastDreamAt: outcome.dreamAt,
         lastDream: outcome,
       };
     }

@@ -133,12 +133,13 @@ export async function runDreamMaintenance(args: {
     } catch (error) {
       source = "deterministic-fallback";
       warnings.push(`dream model planning failed; used deterministic fallback: ${error instanceof Error ? error.message : String(error)}`);
-      results = (await reindexActiveStores({
+      results = (await pruneActiveStores({
         backend: args.backend,
         stores: args.stores,
         hostId: args.hostId,
         projectId: args.projectId,
         now: args.now,
+        stalenessVerifier: args.stalenessVerifier,
       })).results;
     }
   } else {
@@ -153,21 +154,13 @@ export async function runDreamMaintenance(args: {
   }
 
   warnings.push(...results.flatMap((result) => result.warnings.map((warning) => `${result.storeKey}/${warning}`)));
-  const metadataWarnings = source === "deterministic-fallback"
-    ? await touchMaintenanceMetadata({
-      backend: args.backend,
-      stores: args.stores,
-      hostId: args.hostId,
-      projectId: args.projectId,
-      at: dreamAt,
-    })
-    : await resetDreamMetadata({
-      backend: args.backend,
-      stores: args.stores,
-      hostId: args.hostId,
-      projectId: args.projectId,
-      at: dreamAt,
-    });
+  const metadataWarnings = await resetDreamMetadata({
+    backend: args.backend,
+    stores: args.stores,
+    hostId: args.hostId,
+    projectId: args.projectId,
+    at: dreamAt,
+  });
   warnings.push(...metadataWarnings);
 
   return {

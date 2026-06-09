@@ -107,5 +107,21 @@ export function isSafeMemoryFileName(fileName: string): boolean {
 }
 
 export function renderMemoryIndex(entries: MemoryIndexEntry[]): string {
-  return `${entries.map((entry) => `- [${entry.title}](${entry.fileName}) — ${entry.hook}`).join("\n")}\n`;
+  return `${entries.map((entry) => {
+    const title = escapeMemoryIndexText(singleLineMemoryIndexText(entry.title) || entry.fileName.replace(/\.md$/, ""));
+    const hook = singleLineMemoryIndexText(entry.hook) || title;
+    return `- [${title}](${entry.fileName}) — ${hook}`;
+  }).join("\n")}\n`;
+}
+
+function singleLineMemoryIndexText(value: string): string {
+  return value
+    .replace(/[\0-\x08\x0B\x0C\x0E-\x1F\x7F]+/g, " ")
+    .replace(/[\r\n]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function escapeMemoryIndexText(value: string): string {
+  return value.replace(/([\\[\]()])/g, "\\$1");
 }

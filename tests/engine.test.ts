@@ -140,7 +140,7 @@ engine.noteDreamOutcome({
   storeSummaries: [],
   transcriptPreviews: [],
 });
-assert.equal(engine.renderStatusReport().includes("lastDreamAt: (never)"), true);
+assert.equal(engine.renderStatusReport().includes("lastDreamAt: 2026-06-09T12:15:00.000Z"), true);
 assert.equal(engine.renderCommandReport("memory:dream").includes("last dream source: deterministic-fallback"), true);
 engine.noteDreamOutcome({
   dreamAt: "2026-06-09T12:30:00.000Z",

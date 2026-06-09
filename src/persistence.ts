@@ -323,7 +323,20 @@ async function applyPersistenceDecisionsUnlocked(args: {
   const warnings: string[] = [];
 
   const indexPath = join(args.storeDir, "MEMORY.md");
-  const existingIndex = await args.backend.readText(indexPath);
+  let existingIndex: string | null;
+  try {
+    existingIndex = await args.backend.readText(indexPath);
+  } catch (error) {
+    return {
+      created: 0,
+      updated: 0,
+      skipped: args.candidates.length,
+      warnings: [`MEMORY.md: failed to read active index; skipped store persistence: ${error instanceof Error ? error.message : String(error)}`],
+      mergeDecisionCount,
+      mergeDecisionUsedModelRef,
+      mergeDecisionUsedSessionFallback,
+    };
+  }
   const parsedIndex = existingIndex ? parseMemoryIndexWithWarnings(existingIndex) : { entries: [], warnings: [] };
   warnings.push(...parsedIndex.warnings.map((warning) => `MEMORY.md:${warning.lineNumber}: ${warning.reason}: ${warning.line}`));
   const byFile = new Map(parsedIndex.entries.map((entry) => [entry.fileName, entry]));
@@ -331,94 +344,122 @@ async function applyPersistenceDecisionsUnlocked(args: {
 
   for (const originalCandidate of args.candidates) {
     let candidate = normalizeCandidateMetadata(originalCandidate);
-    if (candidate.confidence < 0.8 || candidateLooksSecret(candidate)) {
-      skipped++;
-      continue;
-    }
+    try {
+      if (candidate.confidence < 0.8 || candidateLooksSecret(candidate)) {
+        skipped++;
+        continue;
+      }
 
-    assertSafeCandidateFileName(candidate.fileName);
+      assertSafeCandidateFileName(candidate.fileName);
 
-    const memoryPath = join(args.storeDir, candidate.fileName);
-    const existing = await args.backend.readText(memoryPath);
-    const superseded = byTitle.get(candidate.title);
-    const supersededText = superseded && superseded.fileName !== candidate.fileName
-      ? await readOptionalText(args.backend, join(args.storeDir, superseded.fileName))
-      : null;
-
-    if (args.mergeDecisionRunner && (existing !== null || supersededText !== null)) {
-      mergeDecisionCount++;
+      const memoryPath = join(args.storeDir, candidate.fileName);
+      let existing: string | null;
       try {
-        const decisionResult = normalizeMergeDecisionRunnerResult(await args.mergeDecisionRunner(buildMergeDecisionPrompt({ candidate, existing, supersededFileName: superseded?.fileName, supersededText })));
-        mergeDecisionUsedModelRef ??= decisionResult.usedModelRef;
-        mergeDecisionUsedSessionFallback ??= decisionResult.usedSessionFallback;
-        const decision = parseMergeDecision(decisionResult.text);
-        if (decision.action === "skip") {
-          skipped++;
-          continue;
-        }
-        if (decision.action === "merge" || decision.action === "replace") {
-          candidate = normalizeCandidateMetadata({
-            ...candidate,
-            title: decision.title || candidate.title,
-            description: decision.description || candidate.description,
-            body: decision.body || candidate.body,
-            metadata: { ...candidate.metadata, ...(decision.metadata ?? {}) },
-          });
-          if (candidateLooksSecret(candidate)) {
+        existing = await args.backend.readText(memoryPath);
+      } catch (error) {
+        warnings.push(`${candidate.fileName}: failed to read existing memory; skipped candidate: ${error instanceof Error ? error.message : String(error)}`);
+        skipped++;
+        continue;
+      }
+      const superseded = byTitle.get(candidate.title);
+      const supersededText = superseded && superseded.fileName !== candidate.fileName
+        ? await readOptionalText(args.backend, join(args.storeDir, superseded.fileName))
+        : null;
+
+      if (args.mergeDecisionRunner && (existing !== null || supersededText !== null)) {
+        mergeDecisionCount++;
+        try {
+          const decisionResult = normalizeMergeDecisionRunnerResult(await args.mergeDecisionRunner(buildMergeDecisionPrompt({ candidate, existing, supersededFileName: superseded?.fileName, supersededText })));
+          mergeDecisionUsedModelRef ??= decisionResult.usedModelRef;
+          mergeDecisionUsedSessionFallback ??= decisionResult.usedSessionFallback;
+          const decision = parseMergeDecision(decisionResult.text);
+          if (decision.action === "skip") {
             skipped++;
             continue;
           }
+          if (decision.action === "merge" || decision.action === "replace") {
+            candidate = normalizeCandidateMetadata({
+              ...candidate,
+              title: decision.title || candidate.title,
+              description: decision.description || candidate.description,
+              body: decision.body || candidate.body,
+              metadata: { ...candidate.metadata, ...(decision.metadata ?? {}) },
+            });
+            if (candidateLooksSecret(candidate)) {
+              skipped++;
+              continue;
+            }
+          }
+        } catch (error) {
+          warnings.push(`mergeDecision failed; used replace fallback: ${error instanceof Error ? error.message : String(error)}`);
         }
-      } catch (error) {
-        warnings.push(`mergeDecision failed; used replace fallback: ${error instanceof Error ? error.message : String(error)}`);
       }
+
+      const metadata = { ...candidate.metadata };
+      if (!Object.hasOwn(metadata, "portability")) {
+        metadata.portability = shouldUseHostLocalCandidate(candidate) ? "host-local" : "shared";
+      }
+
+      const record: MemoryRecord = {
+        name: candidate.fileName.replace(/\.md$/, ""),
+        description: candidate.description,
+        metadata,
+        body: candidate.body,
+      };
+
+      if (superseded && superseded.fileName !== candidate.fileName) {
+        try {
+          const archived = await archiveSupersededMemory({
+            backend: args.backend,
+            storeDir: args.storeDir,
+            fileName: superseded.fileName,
+            archiveStamp: args.archiveStamp,
+          });
+          if (!archived.ok) warnings.push(`${superseded.fileName}: superseded memory file is missing; removed stale MEMORY.md entry`);
+          byFile.delete(superseded.fileName);
+          deleteTitleMappingForFile(byTitle, superseded.title, superseded.fileName);
+        } catch (error) {
+          warnings.push(`${superseded.fileName}: failed to archive superseded memory; skipped candidate ${candidate.fileName}: ${error instanceof Error ? error.message : String(error)}`);
+          skipped++;
+          continue;
+        }
+      }
+
+      const previousSameFileTitle = byFile.get(candidate.fileName)?.title;
+      try {
+        await args.backend.writeText(memoryPath, renderMemoryFile(record));
+      } catch (error) {
+        warnings.push(`${candidate.fileName}: failed to write memory; skipped candidate: ${error instanceof Error ? error.message : String(error)}`);
+        skipped++;
+        continue;
+      }
+
+      const indexEntry = {
+        title: candidate.title,
+        fileName: candidate.fileName,
+        hook: candidate.description,
+      };
+      if (previousSameFileTitle && previousSameFileTitle !== candidate.title) {
+        deleteTitleMappingForFile(byTitle, previousSameFileTitle, candidate.fileName);
+      }
+      byFile.set(candidate.fileName, indexEntry);
+      byTitle.set(candidate.title, indexEntry);
+
+      if (existing !== null) updated++;
+      else created++;
+    } catch (error) {
+      warnings.push(`${candidate.fileName || candidate.title || "candidate"}: skipped candidate after persistence error: ${error instanceof Error ? error.message : String(error)}`);
+      skipped++;
     }
-
-    const metadata = { ...candidate.metadata };
-    if (!Object.hasOwn(metadata, "portability")) {
-      metadata.portability = shouldUseHostLocalCandidate(candidate) ? "host-local" : "shared";
-    }
-
-    const record: MemoryRecord = {
-      name: candidate.fileName.replace(/\.md$/, ""),
-      description: candidate.description,
-      metadata,
-      body: candidate.body,
-    };
-
-    if (superseded && superseded.fileName !== candidate.fileName) {
-      const archived = await archiveSupersededMemory({
-        backend: args.backend,
-        storeDir: args.storeDir,
-        fileName: superseded.fileName,
-        archiveStamp: args.archiveStamp,
-      });
-      if (!archived.ok) warnings.push(`${superseded.fileName}: superseded memory file is missing; removed stale MEMORY.md entry`);
-      byFile.delete(superseded.fileName);
-      deleteTitleMappingForFile(byTitle, superseded.title, superseded.fileName);
-    }
-
-    const previousSameFileTitle = byFile.get(candidate.fileName)?.title;
-    await args.backend.writeText(memoryPath, renderMemoryFile(record));
-
-    const indexEntry = {
-      title: candidate.title,
-      fileName: candidate.fileName,
-      hook: candidate.description,
-    };
-    if (previousSameFileTitle && previousSameFileTitle !== candidate.title) {
-      deleteTitleMappingForFile(byTitle, previousSameFileTitle, candidate.fileName);
-    }
-    byFile.set(candidate.fileName, indexEntry);
-    byTitle.set(candidate.title, indexEntry);
-
-    if (existing !== null) updated++;
-    else created++;
   }
 
   if (created + updated > 0 || existingIndex !== null) {
     const renderedIndex = renderMemoryIndex([...byFile.values()].sort((a, b) => a.fileName.localeCompare(b.fileName)));
-    await args.backend.writeText(indexPath, renderedIndex);
+    try {
+      await args.backend.writeText(indexPath, renderedIndex);
+    } catch (error) {
+      warnings.push(`MEMORY.md: failed to write active index after ${created + updated} successful memory write${created + updated === 1 ? "" : "s"}: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   return { created, updated, skipped, warnings, mergeDecisionCount, mergeDecisionUsedModelRef, mergeDecisionUsedSessionFallback };

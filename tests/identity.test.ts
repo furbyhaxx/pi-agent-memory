@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   normalizeGitRemote,
   resolveConfiguredProjectId,
@@ -107,6 +109,37 @@ assert.equal(
     suggestedId: "!!!",
   }),
   "project",
+);
+
+const concurrentRegistryRoot = mkdtempSync(join(tmpdir(), "pi-agent-memory-identity-concurrent-"));
+const concurrentRegistryPath = join(concurrentRegistryRoot, "registry", "projects.json");
+const identityModuleUrl = pathToFileURL(join(process.cwd(), "src", "identity.ts")).href;
+await Promise.all(Array.from({ length: 8 }, (_, index) => new Promise<void>((resolveProcess, rejectProcess) => {
+  const child = spawn(process.execPath, [
+    "--import",
+    "tsx",
+    "-e",
+    [
+      `const { resolveStableProjectId } = await import(${JSON.stringify(identityModuleUrl)});`,
+      `resolveStableProjectId({ registryPath: ${JSON.stringify(concurrentRegistryPath)}, fingerprint: "fingerprint-${index}", suggestedId: "same-project" });`,
+    ].join("\n"),
+  ], { stdio: ["ignore", "pipe", "pipe"] });
+  let stderr = "";
+  child.stderr.on("data", (chunk) => {
+    stderr += String(chunk);
+  });
+  child.on("error", rejectProcess);
+  child.on("exit", (code) => {
+    if (code === 0) resolveProcess();
+    else rejectProcess(new Error(`concurrent registry child exited ${code}: ${stderr}`));
+  });
+})));
+const concurrentRegistry = JSON.parse(readFileSync(concurrentRegistryPath, "utf8"));
+assert.equal(Object.keys(concurrentRegistry).length, 8);
+assert.equal(new Set(Object.values(concurrentRegistry)).size, 8);
+assert.deepEqual(
+  Object.values(concurrentRegistry).sort(),
+  ["same-project", "same-project-2", "same-project-3", "same-project-4", "same-project-5", "same-project-6", "same-project-7", "same-project-8"],
 );
 
 console.log("identity tests passed");

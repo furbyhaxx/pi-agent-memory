@@ -311,7 +311,7 @@ const failedPlanStores: ResolvedStorePaths = {
   sharedPortable: false,
 };
 await backend.writeText(join(failedPlanStore, "a.md"), `---\nname: a\ndescription: Duplicate title\nmetadata: {}\n---\nKeep this one.\n`);
-await backend.writeText(join(failedPlanStore, "b.md"), `---\nname: b\ndescription: Duplicate title\nmetadata: {}\n---\nDo not prune after planner failure.\n`);
+await backend.writeText(join(failedPlanStore, "b.md"), `---\nname: b\ndescription: Duplicate title\nmetadata: {}\n---\nPrune duplicate after planner failure.\n`);
 await backend.writeText(join(failedPlanStore, ".pi-store.json"), JSON.stringify({
   schemaVersion: 1,
   scope: "personal",
@@ -332,12 +332,14 @@ const failedPlanDream = await runDreamMaintenance({
 });
 assert.equal(failedPlanDream.source, "deterministic-fallback");
 assert.equal(await backend.readText(join(failedPlanStore, "a.md")) !== null, true);
-assert.equal(await backend.readText(join(failedPlanStore, "b.md")) !== null, true);
+assert.equal(await backend.readText(join(failedPlanStore, "b.md")), null);
+assert.equal(failedPlanDream.results.find((result) => result.storeKey === "personalShared")?.archivedFiles.includes("b.md"), true);
 const failedPlanMetadata = (await readStoreMetadata({ backend, storeDir: failedPlanStore })).metadata;
-assert.equal(failedPlanMetadata?.lastDreamAt, "2026-06-08T13:45:00.000Z");
-assert.equal(failedPlanMetadata?.sessionCountSinceLastDream, 7);
-assert.equal(failedPlanMetadata?.mutationCountSinceLastDream, 19);
+assert.equal(failedPlanMetadata?.lastDreamAt, "2026-06-09T13:45:00.000Z");
+assert.equal(failedPlanMetadata?.sessionCountSinceLastDream, 0);
+assert.equal(failedPlanMetadata?.mutationCountSinceLastDream, 0);
 assert.equal(failedPlanMetadata?.lastMaintenanceAt, "2026-06-09T13:45:00.000Z");
+assert.equal(failedPlanDream.warnings.some((warning) => warning.includes("planner unavailable")), true);
 
 const fallbackDream = await runDreamMaintenance({
 

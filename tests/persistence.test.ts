@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFsMemoryBackend } from "../src/backend.ts";
 import { parseMemoryFile } from "../src/memory-files.ts";
 import { readStoreMetadata } from "../src/store-metadata.ts";
+import { withStoreMutationLock } from "../src/store-lock.ts";
 import {
   applyPersistenceDecisions,
   exchangeTextFromMessages,
@@ -26,28 +27,28 @@ const root = mkdtempSync(join(tmpdir(), "pi-agent-memory-persist-"));
 const backend = createFsMemoryBackend();
 const storeDir = join(root, "personal");
 
-await assert.rejects(
-  () => applyPersistenceDecisions({
-    backend,
-    storeDir,
-    archiveStamp: "2026-06-09T12-00-00Z",
-    candidates: [
-      {
-        fileName: "../escape.md",
-        title: "Unsafe path",
-        description: "Unsafe file name",
-        body: "Remember this safe content.",
-        metadata: {
-          type: "reference",
-          scope: "personal",
-          portability: "shared",
-        },
-        confidence: 0.95,
+const invalidCandidateResult = await applyPersistenceDecisions({
+  backend,
+  storeDir,
+  archiveStamp: "2026-06-09T12-00-00Z",
+  candidates: [
+    {
+      fileName: "../escape.md",
+      title: "Unsafe path",
+      description: "Unsafe file name",
+      body: "Remember this safe content.",
+      metadata: {
+        type: "reference",
+        scope: "personal",
+        portability: "shared",
       },
-    ],
-  }),
-  /Invalid candidate fileName/,
-);
+      confidence: 0.95,
+    },
+  ],
+});
+assert.equal(invalidCandidateResult.created, 0);
+assert.equal(invalidCandidateResult.skipped, 1);
+assert.equal(invalidCandidateResult.warnings?.some((warning) => warning.includes("Invalid candidate fileName")), true);
 
 const result = await applyPersistenceDecisions({
   backend,
@@ -317,6 +318,111 @@ const repairedMalformedIndex = await backend.readText(join(storeDir, "MEMORY.md"
 assert.equal(repairedMalformedIndex?.includes("new-after-malformed-index.md"), true);
 assert.equal(repairedMalformedIndex?.includes("existing-topic.md"), true);
 assert.equal(repairedMalformedIndex?.includes("not a memory index line"), false);
+
+const perCandidateDegradeStore = join(root, "per-candidate-degrade");
+const perCandidateDegradeBackend = {
+  ...backend,
+  async writeText(path: string, contents: string) {
+    if (path.endsWith("fail-write.md")) throw new Error("candidate write failed");
+    return backend.writeText(path, contents);
+  },
+};
+const perCandidateDegradeResult = await applyPersistenceDecisions({
+  backend: perCandidateDegradeBackend,
+  storeDir: perCandidateDegradeStore,
+  archiveStamp: "2026-06-09T12-02-50Z",
+  candidates: [
+    {
+      fileName: "good-write.md",
+      title: "Good write",
+      description: "Good write hook",
+      body: "This memory should persist.",
+      metadata: { type: "reference", scope: "personal", portability: "shared" },
+      confidence: 0.95,
+    },
+    {
+      fileName: "fail-write.md",
+      title: "Fail write",
+      description: "Fail write hook",
+      body: "This memory should be skipped after write failure.",
+      metadata: { type: "reference", scope: "personal", portability: "shared" },
+      confidence: 0.95,
+    },
+  ],
+});
+assert.equal(perCandidateDegradeResult.created, 1);
+assert.equal(perCandidateDegradeResult.skipped, 1);
+assert.equal(perCandidateDegradeResult.warnings?.some((warning) => warning.includes("fail-write.md: failed to write memory")), true);
+assert.equal(await backend.readText(join(perCandidateDegradeStore, "good-write.md")) !== null, true);
+assert.equal(await backend.readText(join(perCandidateDegradeStore, "fail-write.md")), null);
+assert.equal((await backend.readText(join(perCandidateDegradeStore, "MEMORY.md")))?.includes("good-write.md"), true);
+assert.equal((await backend.readText(join(perCandidateDegradeStore, "MEMORY.md")))?.includes("fail-write.md"), false);
+
+const indexWriteDegradeStore = join(root, "index-write-degrade");
+const indexWriteDegradeBackend = {
+  ...backend,
+  async writeText(path: string, contents: string) {
+    if (path.endsWith("MEMORY.md")) throw new Error("index write failed");
+    return backend.writeText(path, contents);
+  },
+};
+const indexWriteDegradeResult = await applyPersistenceDecisions({
+  backend: indexWriteDegradeBackend,
+  storeDir: indexWriteDegradeStore,
+  archiveStamp: "2026-06-09T12-02-55Z",
+  candidates: [
+    {
+      fileName: "index-fails.md",
+      title: "Index fails",
+      description: "Index write failure should warn",
+      body: "The memory file write succeeded even though index rendering failed.",
+      metadata: { type: "reference", scope: "personal", portability: "shared" },
+      confidence: 0.95,
+    },
+  ],
+});
+assert.equal(indexWriteDegradeResult.created, 1);
+assert.equal(indexWriteDegradeResult.skipped, 0);
+assert.equal(indexWriteDegradeResult.warnings?.some((warning) => warning.includes("MEMORY.md: failed to write active index")), true);
+assert.equal(await backend.readText(join(indexWriteDegradeStore, "index-fails.md")) !== null, true);
+assert.equal(await backend.readText(join(indexWriteDegradeStore, "MEMORY.md")), null);
+
+const archiveDegradeStore = join(root, "archive-degrade");
+await backend.writeText(join(archiveDegradeStore, "old.md"), "old body\n");
+await backend.writeText(join(archiveDegradeStore, "MEMORY.md"), "- [Archive conflict](old.md) — old hook\n");
+const archiveDegradeBackend = {
+  ...backend,
+  async archiveFile() {
+    throw new Error("archive failed");
+  },
+};
+const archiveDegradeResult = await applyPersistenceDecisions({
+  backend: archiveDegradeBackend,
+  storeDir: archiveDegradeStore,
+  archiveStamp: "2026-06-09T12-02-57Z",
+  candidates: [
+    {
+      fileName: "new.md",
+      title: "Archive conflict",
+      description: "new hook",
+      body: "New body should not be written when archive fails.",
+      metadata: { type: "reference", scope: "personal", portability: "shared" },
+      confidence: 0.95,
+    },
+  ],
+});
+assert.equal(archiveDegradeResult.created, 0);
+assert.equal(archiveDegradeResult.skipped, 1);
+assert.equal(archiveDegradeResult.warnings?.some((warning) => warning.includes("old.md: failed to archive superseded memory")), true);
+assert.equal(await backend.readText(join(archiveDegradeStore, "old.md")) !== null, true);
+assert.equal(await backend.readText(join(archiveDegradeStore, "new.md")), null);
+assert.equal((await backend.readText(join(archiveDegradeStore, "MEMORY.md")))?.includes("old.md"), true);
+
+const staleLockStore = join(root, "stale-lock");
+const staleLockDir = join(staleLockStore, ".pi-agent-memory.lock");
+mkdirSync(staleLockDir, { recursive: true });
+writeFileSync(join(staleLockDir, "owner.json"), JSON.stringify({ pid: -1, at: "2000-01-01T00:00:00.000Z" }));
+assert.equal(await withStoreMutationLock(staleLockStore, async () => "recovered"), "recovered");
 
 const extracted = await extractPersistenceCandidates({
   exchangeText: [
@@ -618,7 +724,7 @@ const degradedPersistence = await persistExchangeMemories({
 assert.equal(degradedPersistence.created, 1);
 assert.equal(degradedPersistence.skipped, 1);
 assert.equal(degradedPersistence.perStore.personalLocal?.created, 1);
-assert.equal(degradedPersistence.warnings.some((warning) => warning.includes("personalShared/store persistence failed")), true);
+assert.equal(degradedPersistence.warnings.some((warning) => warning.includes("personalShared/MEMORY.md: failed to read active index")), true);
 
 const noProjectRoot = mkdtempSync(join(tmpdir(), "pi-agent-memory-no-project-route-"));
 const noProjectStores = {
