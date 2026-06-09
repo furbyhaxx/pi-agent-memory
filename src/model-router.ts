@@ -16,10 +16,21 @@ export function parseModelRef(input: string): ParsedModelRef | null {
   };
 }
 
+interface ModelAttempt {
+  ref: string;
+  isImplicitSessionFallback: boolean;
+}
+
+function buildModelAttempts(configuredChain: string[], sessionModelRef?: string): ModelAttempt[] {
+  const attempts = configuredChain.map((ref) => ({ ref, isImplicitSessionFallback: false }));
+  if (sessionModelRef && !configuredChain.includes(sessionModelRef)) {
+    attempts.push({ ref: sessionModelRef, isImplicitSessionFallback: true });
+  }
+  return attempts;
+}
+
 export function buildModelAttemptOrder(configuredChain: string[], sessionModelRef?: string): string[] {
-  const deduped = [...configuredChain];
-  if (sessionModelRef && !deduped.includes(sessionModelRef)) deduped.push(sessionModelRef);
-  return deduped;
+  return buildModelAttempts(configuredChain, sessionModelRef).map((attempt) => attempt.ref);
 }
 
 export async function completeWithFallback<T>(args: {
@@ -28,16 +39,16 @@ export async function completeWithFallback<T>(args: {
   sessionModelRef?: string;
   runner: (candidate: ParsedModelRef) => Promise<T>;
 }): Promise<{ value: T; usedModelRef: string; usedSessionFallback: boolean }> {
-  const attempts = buildModelAttemptOrder(args.configuredChain, args.sessionModelRef);
+  const attempts = buildModelAttempts(args.configuredChain, args.sessionModelRef);
   let lastError: unknown;
-  for (const ref of attempts) {
-    const candidate = parseModelRef(ref);
+  for (const attempt of attempts) {
+    const candidate = parseModelRef(attempt.ref);
     if (!candidate) continue;
     try {
       return {
         value: await args.runner(candidate),
         usedModelRef: candidate.raw,
-        usedSessionFallback: args.sessionModelRef === candidate.raw,
+        usedSessionFallback: attempt.isImplicitSessionFallback,
       };
     } catch (error) {
       lastError = error;

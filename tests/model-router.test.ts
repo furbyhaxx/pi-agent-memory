@@ -53,4 +53,53 @@ assert.deepEqual(outcome, {
   usedSessionFallback: false,
 });
 
+const fallbackAttempts: string[] = [];
+const fallbackOutcome = await completeWithFallback({
+  action: "dream",
+  configuredChain: ["google/gemini-2.5-flash", "anthropic/claude-sonnet-4.5:high"],
+  sessionModelRef: "openai/gpt-5-mini:low",
+  runner: async (candidate) => {
+    fallbackAttempts.push(candidate.raw);
+    if (candidate.provider !== "openai") {
+      throw new Error(`${candidate.provider} unavailable`);
+    }
+    return { used: candidate.raw };
+  },
+});
+
+assert.deepEqual(fallbackAttempts, [
+  "google/gemini-2.5-flash",
+  "anthropic/claude-sonnet-4.5:high",
+  "openai/gpt-5-mini:low",
+]);
+assert.deepEqual(fallbackOutcome, {
+  value: { used: "openai/gpt-5-mini:low" },
+  usedModelRef: "openai/gpt-5-mini:low",
+  usedSessionFallback: true,
+});
+
+const configuredSessionAttempts: string[] = [];
+const configuredSessionOutcome = await completeWithFallback({
+  action: "dream",
+  configuredChain: ["google/gemini-2.5-flash", "openai/gpt-5-mini:low"],
+  sessionModelRef: "openai/gpt-5-mini:low",
+  runner: async (candidate) => {
+    configuredSessionAttempts.push(candidate.raw);
+    if (candidate.provider === "google") {
+      throw new Error("google unavailable");
+    }
+    return { used: candidate.raw };
+  },
+});
+
+assert.deepEqual(configuredSessionAttempts, [
+  "google/gemini-2.5-flash",
+  "openai/gpt-5-mini:low",
+]);
+assert.deepEqual(configuredSessionOutcome, {
+  value: { used: "openai/gpt-5-mini:low" },
+  usedModelRef: "openai/gpt-5-mini:low",
+  usedSessionFallback: false,
+});
+
 console.log("model-router tests passed");
