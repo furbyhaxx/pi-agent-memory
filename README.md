@@ -37,8 +37,8 @@ Config is optional. Defaults are used when no config files exist.
 
 Config files are read in this order:
 
-1. Global: `${PI_CODING_AGENT_DIR:-~/.pi/agent}/pi-agent-memory.json`
-2. Project: `./.pi/pi-agent-memory.json` when the project is trusted by pi
+1. Global: `${PI_CODING_AGENT_DIR:-~/.pi/agent}/memory.json`
+2. Project: `./.pi/memory.json` when the project is trusted by pi
 
 Project config overrides global config. Both camelCase and snake_case keys are accepted.
 
@@ -47,7 +47,7 @@ Example:
 ```json
 {
   "memory": {
-    "sharedRoot": "/path/to/portable/pi-memory",
+    "sharedRoot": "/path/to/portable/memory",
     "hostId": "work-laptop",
     "projectId": "optional-manual-project-id",
     "recall": {
@@ -121,19 +121,19 @@ pi-agent-memory resolves four possible stores:
 
 - Personal shared: `<sharedRoot>/personal`
 - Project shared: `<sharedRoot>/projects/<projectId>`
-- Personal host-local: `${PI_CODING_AGENT_DIR:-~/.pi/agent}/pi-agent-memory/hosts/<hostId>/personal`
-- Project host-local: `${PI_CODING_AGENT_DIR:-~/.pi/agent}/pi-agent-memory/hosts/<hostId>/projects/<projectId>`
+- Personal host-local: `${PI_CODING_AGENT_DIR:-~/.pi/agent}/memory/hosts/<hostId>/personal`
+- Project host-local: `${PI_CODING_AGENT_DIR:-~/.pi/agent}/memory/hosts/<hostId>/projects/<projectId>`
 
 When `sharedRoot` is not configured, the shared root falls back to:
 
 ```text
-${PI_CODING_AGENT_DIR:-~/.pi/agent}/pi-agent-memory/shared-fallback/
+${PI_CODING_AGENT_DIR:-~/.pi/agent}/memory/shared-fallback/
 ```
 
 Project stores are enabled only when the project is trusted. If `memory.projectId` is configured, that slugified override is used for project store paths. Otherwise stable project ids are recorded in:
 
 ```text
-${PI_CODING_AGENT_DIR:-~/.pi/agent}/pi-agent-memory/registry/projects.json
+${PI_CODING_AGENT_DIR:-~/.pi/agent}/memory/registry/projects.json
 ```
 
 Each store uses Claude-compatible markdown memory files plus a `MEMORY.md` index and store metadata:

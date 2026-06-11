@@ -128,7 +128,7 @@ assert.equal(
   undefined,
   "untrusted projects do not resolve or persist a project id at session start",
 );
-assert.equal(existsSync(join(untrustedAgentDir, "pi-agent-memory", "registry", "projects.json")), false);
+assert.equal(existsSync(join(untrustedAgentDir, "memory", "registry", "projects.json")), false);
 const trustedProjectId = resolveRuntimeProjectId({
   agentDir: untrustedAgentDir,
   projectTrusted: true,
@@ -136,6 +136,6 @@ const trustedProjectId = resolveRuntimeProjectId({
   cwd: "/work/untrusted-project",
 });
 assert.match(trustedProjectId ?? "", /^untrusted-project-[a-f0-9]{8}$/);
-assert.equal(existsSync(join(untrustedAgentDir, "pi-agent-memory", "registry", "projects.json")), true);
+assert.equal(existsSync(join(untrustedAgentDir, "memory", "registry", "projects.json")), true);
 
 console.log("trust tests passed");

@@ -353,7 +353,7 @@ export function resolveRuntimeProjectId(args: {
   return args.configuredProjectId
     ? resolveConfiguredProjectId(args.configuredProjectId)
     : resolveStableProjectId({
-      registryPath: join(args.agentDir, "pi-agent-memory", "registry", "projects.json"),
+      registryPath: join(args.agentDir, "memory", "registry", "projects.json"),
       fingerprint: args.projectFingerprint,
       suggestedId: suggestStableProjectId({ fingerprint: args.projectFingerprint, cwd: args.cwd }),
       warnings: args.warnings,

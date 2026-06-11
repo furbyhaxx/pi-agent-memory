@@ -34,8 +34,8 @@ export function loadMemoryConfig(
   agentDir = getAgentDir(),
   options: { projectTrusted?: boolean } = {},
 ): LoadedMemoryConfig {
-  const globalPath = join(agentDir, "pi-agent-memory.json");
-  const projectPath = join(cwd, ".pi", "pi-agent-memory.json");
+  const globalPath = join(agentDir, "memory.json");
+  const projectPath = join(cwd, ".pi", "memory.json");
   const globalConfig = readConfigFile(globalPath);
   const projectTrusted = options.projectTrusted ?? true;
   const projectConfig = projectTrusted ? readConfigFile(projectPath) : { value: {}, warnings: [] };
@@ -56,7 +56,7 @@ function readConfigFile(path: string): { value: unknown; warnings: string[] } {
   } catch (error) {
     return {
       value: {},
-      warnings: [`${path}: failed to parse pi-agent-memory config; using defaults for this file: ${error instanceof Error ? error.message : String(error)}`],
+      warnings: [`${path}: failed to parse memory config; using defaults for this file: ${error instanceof Error ? error.message : String(error)}`],
     };
   }
 }

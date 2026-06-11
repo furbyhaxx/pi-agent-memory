@@ -11,8 +11,8 @@ const explicit = resolveStorePaths({
 
 assert.equal(explicit.personalShared, "/srv/shared-memory/personal");
 assert.equal(explicit.projectShared, "/srv/shared-memory/projects/pi-agent-memory-main");
-assert.equal(explicit.personalLocal, "/tmp/agent/pi-agent-memory/hosts/host-a/personal");
-assert.equal(explicit.projectLocal, "/tmp/agent/pi-agent-memory/hosts/host-a/projects/pi-agent-memory-main");
+assert.equal(explicit.personalLocal, "/tmp/agent/memory/hosts/host-a/personal");
+assert.equal(explicit.projectLocal, "/tmp/agent/memory/hosts/host-a/projects/pi-agent-memory-main");
 assert.equal(explicit.sharedPortable, true);
 
 const fallback = resolveStorePaths({
@@ -23,7 +23,7 @@ const fallback = resolveStorePaths({
   enableProjectStore: false,
 });
 
-assert.equal(fallback.personalShared, "/tmp/agent/pi-agent-memory/shared-fallback/personal");
+assert.equal(fallback.personalShared, "/tmp/agent/memory/shared-fallback/personal");
 assert.equal(fallback.projectShared, undefined);
 assert.equal(fallback.sharedPortable, false);
 

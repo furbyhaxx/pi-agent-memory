@@ -30,12 +30,12 @@ engine.noteRuntimeState({
   projectId: "pi-agent-memory-main",
   projectTrusted: true,
   sharedPortable: false,
-  configSources: ["/tmp/agent/pi-agent-memory.json"],
+  configSources: ["/tmp/agent/memory.json"],
   activeStorePaths: {
-    personalShared: "/tmp/agent/pi-agent-memory/shared-fallback/personal",
-    personalLocal: "/tmp/agent/pi-agent-memory/hosts/host-a/personal",
-    projectShared: "/tmp/agent/pi-agent-memory/shared-fallback/projects/pi-agent-memory-main",
-    projectLocal: "/tmp/agent/pi-agent-memory/hosts/host-a/projects/pi-agent-memory-main",
+    personalShared: "/tmp/agent/memory/shared-fallback/personal",
+    personalLocal: "/tmp/agent/memory/hosts/host-a/personal",
+    projectShared: "/tmp/agent/memory/shared-fallback/projects/pi-agent-memory-main",
+    projectLocal: "/tmp/agent/memory/hosts/host-a/projects/pi-agent-memory-main",
   },
   indexedRecallEntryCounts: {
     personalShared: 1,

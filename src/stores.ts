@@ -28,8 +28,8 @@ export function resolveStorePaths(args: {
   projectId?: string;
   enableProjectStore: boolean;
 }): ResolvedStorePaths {
-  const sharedRoot = args.sharedRoot || join(args.agentDir, "pi-agent-memory", "shared-fallback");
-  const hostRoot = join(args.agentDir, "pi-agent-memory", "hosts", args.hostId);
+  const sharedRoot = args.sharedRoot || join(args.agentDir, "memory", "shared-fallback");
+  const hostRoot = join(args.agentDir, "memory", "hosts", args.hostId);
   return {
     personalShared: join(sharedRoot, "personal"),
     personalLocal: join(hostRoot, "personal"),
