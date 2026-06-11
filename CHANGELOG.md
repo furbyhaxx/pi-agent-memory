@@ -2,6 +2,11 @@
 
 ## 0.2.0
 
+- **Refactored storage paths** from `pi-agent-memory` to `memory` across the codebase:
+  - Config: `${PI_CODING_AGENT_DIR}/memory.json` (was `pi-agent-memory.json`)
+  - Project config: `./.pi/memory.json` (was `pi-agent-memory.json`)
+  - Store dir: `${PI_CODING_AGENT_DIR}/memory/` (was `pi-agent-memory/`)
+  - Registry: `${PI_CODING_AGENT_DIR}/memory/registry/projects.json`
 - Added zero-dependency `nu:` event bridge integration with `pi-agent-system`.
   - Recalled memories are injected through the `nu:memory` protocol when the bridge is available, with automatic deduplication, TTL, and model-call-adjacent positioning.
   - Persistence outcomes are surfaced as `nu:reminder` entries after each agent turn.
