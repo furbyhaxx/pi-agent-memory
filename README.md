@@ -98,6 +98,23 @@ Commands post a report message to the transcript. Mutating commands update activ
 /memory:config        Report merged memory config values and source files. Report-only.
 ```
 
+## pi-agent-system integration
+
+When `pi-agent-system` is installed alongside `pi-agent-memory`, recalled memories are injected through the `nu:` runtime protocol instead of the system prompt. This gives you:
+
+- **Better eviction resistance** — memories travel in the runtime tail near model calls, not appended to the cacheable prompt prefix.
+- **Deduplication** — same-store memories replace previous injections.
+- **TTL-aware** — recall reminders expire after one turn by default.
+- **Protocol-level framing** — memories and reminders use `<nu:memory>` and `<nu:reminder>` tags the model already understands from pi-agent-system's vocabulary.
+
+A Handlebars partial is bundled at `templates/partials/pi-agent-memory.md`. Use `/system-prompt:eject` from pi-agent-system to copy it into your project, then reference it in your `SYSTEM.md`:
+
+```handlebars
+{{> pi-agent-memory}}
+```
+
+When `pi-agent-system` is **not** installed, pi-agent-memory falls back to direct system prompt injection — the bridge is a silent no-op with zero import overhead.
+
 ## Store layout
 
 pi-agent-memory resolves four possible stores:
@@ -146,6 +163,10 @@ Before each agent turn, it reloads active `MEMORY.md` indexes, selects matching 
 After each agent turn, it extracts durable memories from the exchange, writes created/updated markdown memory files into the appropriate shared or host-local store, refreshes `MEMORY.md`, increments mutation counters, refreshes recall state, and may run scheduled dream maintenance if thresholds are due. Extraction uses the `saveExtraction` model chain or session-model fallback when available; otherwise deterministic extraction is used. Raw tool output and obvious secret-bearing text are redacted before model extraction, and secret-looking or low-confidence candidates are skipped. If one store is unavailable, other active stores continue operating and warnings are recorded.
 
 Dream maintenance considers full active memory bodies and recent transcript previews discovered recursively under Pi session directories. With a usable `dream` model chain or session model it can apply model-planned creates/archives; otherwise it performs deterministic prune/reindex maintenance. Dream runs update `lastDreamAt` and reset dream session/mutation counters.
+
+### pi-agent-system bridge
+
+pi-agent-memory emits memory, reminder, and context events on Pi's global event bus. `pi-agent-system` consumes them through its `nu:` broker without requiring pi-agent-memory to import from the package. This keeps the packages decoupled while allowing rich runtime integration.
 
 Trust gating follows pi project trust:
 

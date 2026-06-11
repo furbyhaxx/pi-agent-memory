@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0
+
+- Added zero-dependency `nu:` event bridge integration with `pi-agent-system`.
+  - Recalled memories are injected through the `nu:memory` protocol when the bridge is available, with automatic deduplication, TTL, and model-call-adjacent positioning.
+  - Persistence outcomes are surfaced as `nu:reminder` entries after each agent turn.
+  - Falls back gracefully to direct system prompt injection when pi-agent-system is not installed.
+- Bundled a Handlebars partial (`templates/partials/pi-agent-memory.md`) for pi-agent-system users to drop into their SYSTEM.md templates.
+- Added nu-bridge unit tests covering noop, ready, and emit behavior.
+
 ## 0.1.0
 
 Initial shipped v1 surface for `pi-agent-memory`.

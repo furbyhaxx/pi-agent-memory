@@ -10,10 +10,11 @@ import { runDreamMaintenance, runDreamPlanningWithModelRouter, runStalenessVerif
 import { MemoryEngine, type MemoryStoreKey } from "./engine.ts";
 import { normalizeGitRemote, resolveConfiguredProjectId, resolveHostId, resolveProjectFingerprint, resolveStableProjectId, suggestStableProjectId } from "./identity.ts";
 import { isSafeMemoryFileName, parseMemoryFile, parseMemoryIndexWithWarnings } from "./memory-files.ts";
+import { createNuBridge, type NuBridge } from "./nu-bridge.ts";
 import { pruneActiveStores, reindexActiveStores, renderPruneReport, renderReindexReport } from "./maintenance.ts";
 import { exchangeTextFromMessages, persistExchangeMemories, runMergeDecisionWithModelRouter, runSaveExtractionWithModelRouter } from "./persistence.ts";
 import { escapeMemoryRuntimeText } from "./prompt-safety.ts";
-import { buildRecallDebugSnapshot, enforceMaxReminderChars, recallMemoryKey, renderRecallReminder, runRecallSelectionWithModelRouter, runRecallSynthesisWithModelRouter, sanitizeRecallEntriesForPrompt, selectRecallCandidates, type RecallEntry, type RecallIndexEntry } from "./recall.ts";
+import { buildRecallDebugSnapshot, enforceMaxReminderChars, recallMemoryKey, recallSourceLabel, renderRecallReminder, runRecallSelectionWithModelRouter, runRecallSynthesisWithModelRouter, sanitizeRecallEntriesForPrompt, selectRecallCandidates, type RecallEntry, type RecallIndexEntry } from "./recall.ts";
 import { listActiveStores, resolveStorePaths, type ResolvedStorePaths } from "./stores.ts";
 import { renderMemorySearchReport, searchMemoryStores } from "./search.ts";
 import { incrementStoreSessionCount, readStoreMetadata, type StoreMetadata } from "./store-metadata.ts";
@@ -47,6 +48,7 @@ interface LoadedRecallEntries {
 export default function piAgentMemoryExtension(pi: ExtensionAPI) {
   const engine = new MemoryEngine();
   const backend = createFsMemoryBackend();
+  const nu = createNuBridge(pi);
   let currentRuntime: CurrentRuntime | undefined;
   registerMemoryCommands(pi, engine, async (command, args, ctx) => {
     if (command === "memory:search") {
@@ -191,6 +193,11 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
     });
     currentRuntime = prepared.currentRuntime;
     if (!prepared.reminder) return undefined;
+
+    const injectedEntries = engine.getRecallEntries();
+    if (nu.ready && injectRecallViaNuBridge(nu, injectedEntries, currentRuntime.hostId)) {
+      return undefined;
+    }
     return {
       systemPrompt: `${event.systemPrompt}\n\n<memory-runtime>\n${escapeMemoryRuntimeText(prepared.reminder)}\n</memory-runtime>`,
     };
@@ -251,6 +258,19 @@ export default function piAgentMemoryExtension(pi: ExtensionAPI) {
       if (ctx.hasUI && outcome.created + outcome.updated > 0) {
         ctx.ui.setStatus("pi-agent-memory", `memory saved: ${outcome.created} created, ${outcome.updated} updated`);
       }
+
+      // Surface persistence outcome through the nu: bridge when available.
+      if (nu.ready && (outcome.created > 0 || outcome.updated > 0)) {
+        nu.reminder({
+          text: [
+            "pi-agent-memory persisted memories from this exchange.",
+            `${outcome.created} created, ${outcome.updated} updated, ${outcome.skipped} skipped (source: ${outcome.source}).`,
+            `Review any created or updated files under the active memory stores.`,
+          ].join(" "),
+          options: { dedupeKey: "pi-agent-memory:last-persistence", ttlTurns: 1 },
+        });
+      }
+
       return undefined;
     } catch (error) {
       reportHookError(ctx, "agent_end", error);
@@ -738,6 +758,33 @@ async function readActiveStoreMetadata(args: {
     }
   }
   return { metadata, warnings };
+}
+
+/** Inject recall entries through pi-agent-system's `nu:` event bridge. Returns true when the bridge was used. */
+function injectRecallViaNuBridge(nu: NuBridge, entries: RecallEntry[], hostId?: string): boolean {
+  if (entries.length === 0) return false;
+
+  let injected = 0;
+  for (const entry of entries) {
+    nu.memory({
+      text: `[${recallMemoryKey(entry)}; ${recallSourceLabel(entry)}; ${entry.storeKind}] ${entry.description}: ${entry.body}`,
+      key: recallMemoryKey(entry),
+    });
+    injected += 1;
+  }
+
+  // Attach a single steering reminder so the model knows what it's looking at and how to treat it.
+  const hostLabel = hostId ? ` (host-local memories reference host ${hostId})` : "";
+  nu.reminder({
+    text: [
+      `pi-agent-memory recalled ${injected} memor${injected === 1 ? "y" : "ies"} for this turn.`,
+      "Memories are background context — verify file paths, flags, and configuration references before relying on them.",
+      `Shared memories are portable across hosts. Host-local memories are machine-specific.${hostLabel}`,
+    ].join(" "),
+    options: { dedupeKey: "pi-agent-memory:recall-context", ttlTurns: 1 },
+  });
+
+  return true;
 }
 
 function isDreamDue(args: { metadata: StoreMetadata[]; config: PiAgentMemoryConfig; nowMs: number }): boolean {
